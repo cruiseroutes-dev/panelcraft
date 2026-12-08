@@ -27,7 +27,7 @@ enum DemoContent {
         guard let panel = session.currentPage.orderedPanels.first,
               let frame = session.currentLayout.panelFrames[panel.id] else { return nil }
         let r = min(frame.width, frame.height) * 0.18
-        return CGPoint(x: frame.midX - frame.width * 0.15, y: frame.midY + r * 0.6)
+        return CGPoint(x: frame.midX - frame.width * 0.15, y: frame.midY + r * 0.85)
     }
 
     /// Optional zoom (relative to fit-to-screen) to open the page at, e.g. `-PanelCraftDemoZoom 6`.
