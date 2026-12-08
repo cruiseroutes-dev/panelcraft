@@ -26,6 +26,11 @@ struct EditorContainerView: View {
                 if DemoContent.isEnabled {
                     opened.mode = DemoContent.mode
                     if opened.mode == .bubbles { opened.selectedBubbleID = opened.currentPage.bubbles.first?.id }
+                    if DemoContent.fillsOnOpen {
+                        opened.isFillMode = true
+                        opened.fillColor = .systemRed
+                        if let point = DemoContent.fillPoint(in: opened) { opened.smartFill(at: point) }
+                    }
                 }
                 #endif
                 session = opened
@@ -59,7 +64,8 @@ struct ComicEditorView: View {
             ZStack(alignment: .bottom) {
                 PageWorkspaceView(session: session)
                 switch session.mode {
-                case .draw: EmptyView()
+                case .draw:
+                    if session.isFillMode { FillInspectorBar(session: session).padding(.bottom, 16) }
                 case .panels: PanelInspectorBar(session: session).padding(.bottom, 16)
                 case .bubbles: BubbleInspectorBar(session: session).padding(.bottom, 16)
                 }
@@ -95,6 +101,11 @@ struct ComicEditorView: View {
 
         ToolbarItemGroup(placement: .topBarTrailing) {
             if session.mode == .draw {
+                Toggle(isOn: $session.isFillMode) {
+                    Label("Fill", systemImage: "drop.fill")
+                }
+                .toggleStyle(.button)
+                .help("Smart fill: tap an area of the active panel to fill it with colour.")
                 layerMenu
             }
             Toggle(isOn: $session.pencilOnly) {

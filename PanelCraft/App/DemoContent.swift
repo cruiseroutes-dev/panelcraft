@@ -19,6 +19,17 @@ enum DemoContent {
     static var mode: EditorMode {
         EditorMode(rawValue: UserDefaults.standard.string(forKey: "PanelCraftDemoMode") ?? "") ?? .draw
     }
+    /// `-PanelCraftDemoFill YES`: smart-fill the first panel's face on open.
+    static var fillsOnOpen: Bool { isEnabled && UserDefaults.standard.bool(forKey: "PanelCraftDemoFill") }
+
+    /// Inside the head drawn by `inkDrawing(in:variant:)` for the first panel.
+    static func fillPoint(in session: EditorSession) -> CGPoint? {
+        guard let panel = session.currentPage.orderedPanels.first,
+              let frame = session.currentLayout.panelFrames[panel.id] else { return nil }
+        let r = min(frame.width, frame.height) * 0.18
+        return CGPoint(x: frame.midX - frame.width * 0.15, y: frame.midY + r * 0.6)
+    }
+
     /// Optional zoom (relative to fit-to-screen) to open the page at, e.g. `-PanelCraftDemoZoom 6`.
     static var zoom: CGFloat? {
         let value = UserDefaults.standard.double(forKey: "PanelCraftDemoZoom")

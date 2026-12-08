@@ -68,6 +68,19 @@ struct PageContentView: View {
                 PanelSelectionLayer(session: session, layout: layout, page: page, mode: mode)
             }
 
+            // Fill tool: taps on the active panel fill instead of drawing.
+            if mode == .draw, session.isFillMode, let id = session.activePanelID, let frame = layout.panelFrames[id] {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                    .gesture(
+                        SpatialTapGesture(coordinateSpace: .named(PageSpace.name))
+                            .onEnded { session.smartFill(at: $0.location) }
+                    )
+                    .accessibilityLabel("Fill area")
+            }
+
             if mode == .panels {
                 PanelEditOverlay(session: session, layout: layout)
                 if let id = session.activePanelID, let panel = page.panel(id), let frame = layout.panelFrames[id] {

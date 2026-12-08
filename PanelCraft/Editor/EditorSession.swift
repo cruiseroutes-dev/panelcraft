@@ -49,6 +49,20 @@ final class EditorSession {
     var newBubbleKind: BubbleKind = .speech
     /// When true only Apple Pencil draws; fingers pan/zoom/select.
     var pencilOnly: Bool = true
+    /// Draw mode: taps fill the enclosed area instead of drawing.
+    var isFillMode = false {
+        didSet {
+            // Start from the colour picked in the tool picker.
+            if isFillMode, !oldValue, let ink = toolPicker.selectedTool as? PKInkingTool {
+                fillColor = ink.color
+            }
+        }
+    }
+    var fillColor: UIColor = .systemYellow
+    var fillGap: FillGap = .small
+    private(set) var isFilling = false
+    /// Canvases on screen, by layer id, so a fill can go through the canvas (and its undo).
+    @ObservationIgnored private var liveCanvases: [UUID: WeakCanvas] = [:]
     /// Bumped per page when its drawings change, to refresh thumbnails.
     private(set) var drawingRevisions: [UUID: Int] = [:]
     private(set) var lastSaveError: String?
@@ -324,6 +338,115 @@ final class EditorSession {
         editingBubbleID = nil
     }
 
+    // MARK: Smart fill
+
+    func registerCanvas(_ canvas: LayerCanvasView) {
+        liveCanvases = liveCanvases.filter { $0.value.canvas != nil }
+        liveCanvases[canvas.layerID] = WeakCanvas(canvas: canvas)
+    }
+
+    /// Fills the enclosed area around `point` (page coordinates) of the active
+    /// panel, on its Color layer, bounded by the Ink layer's lines (or the
+    /// Sketch layer's when there is no ink yet) and the panel edges.
+    func smartFill(at point: CGPoint) {
+        guard !isFilling, let panel = activePanel, let frame = currentLayout.panelFrames[panel.id],
+              frame.contains(point), let target = panel.layer(.color) else { return }
+
+        // Rasterise the boundary lines at roughly screen resolution, so tiny
+        // areas drawn while zoomed in can be filled precisely.
+        let maxPixels: CGFloat = 6_000_000
+        var scale = min(max(2, settledZoom * 2), 8)
+        scale = min(scale, sqrt(maxPixels / max(frame.width * frame.height, 1)))
+        let ink = panel.layer(.ink).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
+        let sketch = panel.layer(.sketch).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
+        let boundary = ink.strokes.isEmpty ? sketch : ink
+        guard let lines = Self.lineMask(boundary, frame: frame, scale: scale) else { return }
+
+        let seedX = Int((point.x - frame.minX) * scale), seedY = Int((point.y - frame.minY) * scale)
+        let gapRadius = Int((fillGap.points * scale).rounded())
+        let origin = frame.origin
+        let pageID = selectedPageID
+        isFilling = true
+
+        Task.detached(priority: .userInitiated) {
+            let plan = SmartFill.region(lines: lines, seedX: seedX, seedY: seedY, gapRadius: gapRadius)
+                .map { FillStrokePlan.make(from: $0, origin: origin, scale: scale) }
+            await MainActor.run {
+                self.isFilling = false
+                guard let plan, !plan.paths.isEmpty, self.selectedPageID == pageID else { return }
+                self.addFill(plan, color: self.fillColor, layerID: target.id, pageID: pageID)
+            }
+        }
+    }
+
+    private func addFill(_ plan: FillStrokePlan, color: UIColor, layerID: UUID, pageID: UUID) {
+        let ink = PKInk(.monoline, color: color)
+        let size = CGSize(width: plan.width, height: plan.width)
+        let strokes = plan.paths.map { points in
+            let controlPoints = points.enumerated().map { index, location in
+                PKStrokePoint(location: location, timeOffset: TimeInterval(index) * 0.001, size: size,
+                              opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
+            }
+            return PKStroke(ink: ink, path: PKStrokePath(controlPoints: controlPoints, creationDate: Date()),
+                            transform: .identity, mask: nil)
+        }
+
+        // Make sure the fill is visible.
+        mutateCurrentPage(save: false) { page in
+            for p in page.panels.indices {
+                for l in page.panels[p].layers.indices where page.panels[p].layers[l].id == layerID {
+                    page.panels[p].layers[l].isVisible = true
+                }
+            }
+        }
+
+        var drawing = drawings.drawing(for: layerID)
+        drawing.strokes.append(contentsOf: strokes)
+        if let canvas = liveCanvases[layerID]?.canvas, canvas.window != nil {
+            setDrawing(drawing, on: canvas, actionName: "Fill")
+        } else {
+            drawings.set(drawing, for: layerID)
+            clearedLayerToken &+= 1
+            drawingDidChange(pageID: pageID)
+        }
+    }
+
+    /// Replaces a canvas's drawing as one undoable step (shares the tool picker's undo/redo).
+    private func setDrawing(_ drawing: PKDrawing, on canvas: LayerCanvasView, actionName: String) {
+        let previous = DrawingBox(canvas.drawing)
+        canvas.drawing = drawing  // The canvas delegate saves it to the store.
+        canvas.undoManager?.registerUndo(withTarget: canvas) { [weak self] target in
+            MainActor.assumeIsolated {
+                self?.setDrawing(previous.drawing, on: target, actionName: actionName)
+            }
+        }
+        canvas.undoManager?.setActionName(actionName)
+    }
+
+    /// 1 where the drawing has visible ink, over `frame` at `scale` pixels per point.
+    private static func lineMask(_ drawing: PKDrawing, frame: CGRect, scale: CGFloat) -> SmartFill.Mask? {
+        let width = Int((frame.width * scale).rounded(.up)), height = Int((frame.height * scale).rounded(.up))
+        guard width > 0, height > 0 else { return nil }
+        var alpha = [UInt8](repeating: 0, count: width * height)
+        if !drawing.strokes.isEmpty {
+            var image: CGImage?
+            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                image = drawing.image(from: frame, scale: scale).cgImage
+            }
+            guard let image else { return nil }
+            let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
+                guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
+                                              bitsPerComponent: 8, bytesPerRow: width, space: nil,
+                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+                context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+                return true
+            }
+            guard drawn else { return nil }
+        }
+        // Faint, anti-aliased edges don't count as walls.
+        return SmartFill.Mask(width: width, height: height, bits: alpha.map { $0 > 90 ? 1 : 0 })
+    }
+
     // MARK: Drawing changes (called by PencilKit canvases)
 
     func drawingChanged(_ drawing: PKDrawing, layerID: UUID, pageID: UUID) {
@@ -377,4 +500,36 @@ final class EditorSession {
             lastSaveError = error.localizedDescription
         }
     }
+}
+
+/// How large a break in the line art a fill should jump over.
+enum FillGap: String, CaseIterable, Identifiable, Sendable {
+    case none, small, medium, large
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .none: "No Gap Closing"
+        case .small: "Close Small Gaps"
+        case .medium: "Close Medium Gaps"
+        case .large: "Close Large Gaps"
+        }
+    }
+    /// Gap radius in points (a gap up to about twice this wide is closed).
+    var points: CGFloat {
+        switch self {
+        case .none: 0
+        case .small: 1.5
+        case .medium: 3
+        case .large: 6
+        }
+    }
+}
+
+private struct WeakCanvas {
+    weak var canvas: LayerCanvasView?
+}
+
+private final class DrawingBox: @unchecked Sendable {
+    let drawing: PKDrawing
+    init(_ drawing: PKDrawing) { self.drawing = drawing }
 }

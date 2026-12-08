@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Floating controls for Panel Edit Mode.
 struct PanelInspectorBar: View {
@@ -166,5 +167,40 @@ struct BubbleInspectorBar: View {
         Button { session.bringBubbleToFront(id) } label: { Image(systemName: "square.3.layers.3d.top.filled") }
             .help("Bring to front")
         Button(role: .destructive) { session.deleteBubble(id) } label: { Image(systemName: "trash") }
+    }
+}
+
+/// Floating controls for the smart fill tool (Draw mode).
+struct FillInspectorBar: View {
+    let session: EditorSession
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "drop.fill").foregroundStyle(Color(uiColor: session.fillColor))
+            Text(session.isFilling ? "Filling…" : "Tap an area to fill it")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+
+            Divider().frame(height: 24)
+
+            ColorPicker("Fill Colour", selection: Binding(
+                get: { Color(uiColor: session.fillColor) },
+                set: { session.fillColor = UIColor($0) }
+            ))
+            .fixedSize()
+
+            Picker("Gaps", selection: Binding(get: { session.fillGap }, set: { session.fillGap = $0 })) {
+                ForEach(FillGap.allCases) { Text($0.title).tag($0) }
+            }
+            .pickerStyle(.menu)
+            .help("Jump over small breaks in your line art so the colour doesn’t leak out.")
+
+            Button("Done") { session.isFillMode = false }
+                .buttonStyle(.borderedProminent)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
     }
 }

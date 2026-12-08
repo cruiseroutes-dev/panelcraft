@@ -227,6 +227,7 @@ struct PanelCanvasView: UIViewRepresentable {
             isApplyingDrawing = false
             canvas.delegate = self
             container.addCanvas(canvas)
+            session.registerCanvas(canvas)
             return canvas
         }
 
