@@ -6,3 +6,7 @@ xcuserdata/
 PanelCraft.xcodeproj/
 artifacts/
 build.log
+ipa/
+dist/
+build-device/
+device.log

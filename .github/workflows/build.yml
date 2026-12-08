@@ -4,6 +4,10 @@ on:
   push:
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: macos-latest
@@ -52,6 +56,29 @@ jobs:
       - name: Launch, screenshot & export
         if: success()
         run: ci/screenshots.sh "${{ steps.sim.outputs.udid }}" build/Build/Products/Debug-iphonesimulator/PanelCraft.app artifacts
+
+      - name: Build unsigned .ipa for sideloading
+        if: success()
+        run: |
+          status=0
+          xcodebuild -project PanelCraft.xcodeproj -scheme PanelCraft -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build-device \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build > device.log 2>&1 || status=$?
+          grep -E "error:" device.log | sort -u | head -50 || true
+          tail -3 device.log
+          [ $status -eq 0 ] || exit $status
+          mkdir -p ipa/Payload dist
+          cp -R build-device/Build/Products/Release-iphoneos/PanelCraft.app ipa/Payload/
+          (cd ipa && zip -qry ../dist/PanelCraft.ipa Payload)
+          ls -lh dist/PanelCraft.ipa
+
+      - name: Upload .ipa
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: PanelCraft-ipa
+          path: dist/PanelCraft.ipa
 
       - name: Upload results
         if: always()
