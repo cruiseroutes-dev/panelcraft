@@ -34,23 +34,15 @@ enum ComicRenderer {
             }
         }
 
-        // Panel borders (stroked just inside the panel edge, matching the canvas).
-        let bw = project.borderWidth
-        if bw > 0 {
-            ctx.setStrokeColor(UIColor.black.cgColor)
-            ctx.setLineWidth(bw)
-            ctx.setLineJoin(.miter)
-            for frame in layout.panelFrames.values {
-                ctx.stroke(frame.insetBy(dx: bw / 2, dy: bw / 2))
-            }
-        }
+        // Panel borders (just inside the panel edge; removed edges are skipped).
+        PanelBorderGeometry.drawBorders(page: page, layout: layout, width: project.borderWidth, in: ctx)
 
         for bubble in page.bubbles {
             drawBubble(bubble, in: ctx)
         }
     }
 
-    static func drawBubble(_ bubble: SpeechBubble, in ctx: CGContext) {
+    static func drawBubble(_ bubble: SpeechBubble, in ctx: CGContext, includingText: Bool = true) {
         let path = BubbleGeometry.outlinePath(for: bubble)
         ctx.saveGState()
         ctx.addPath(path)
@@ -64,7 +56,7 @@ enum ComicRenderer {
         ctx.restoreGState()
 
         let text = bubble.displayText
-        guard !text.isEmpty else { return }
+        guard includingText, !text.isEmpty else { return }
         let rect = BubbleGeometry.textRect(for: bubble)
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = switch bubble.alignment {

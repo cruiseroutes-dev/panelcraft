@@ -2,19 +2,67 @@ import PencilKit
 import SwiftUI
 import UIKit
 
-/// One `PKCanvasView` per panel layer, each sized to the *whole page* and
-/// offset so strokes are stored in page coordinates, then clipped by this
-/// container's bounds (= the panel rectangle). Strokes therefore can never
-/// show up in the gutters, and resizing a panel reveals/hides art rather
-/// than distorting it.
+/// One `PKCanvasView` per panel layer. Strokes are stored in page
+/// coordinates and the canvases are clipped by this container's bounds
+/// (= the panel rectangle), so strokes can never show up in the gutters and
+/// resizing a panel reveals/hides art rather than distorting it.
+///
+/// Sharp zooming: each canvas covers only the on-screen part of its panel and
+/// uses PencilKit's own zoom (`zoomScale` + `contentOffset`) to show that part
+/// of the page, while a `1 / zoom` transform cancels the page scroll view's
+/// magnification. PencilKit therefore renders strokes natively at screen
+/// resolution at every zoom level, both finished and in-progress strokes.
 final class LayerCanvasView: PKCanvasView {
     var layerID = UUID()
     var layerKind: LayerKind = .ink
+
+    private var shownRect: CGRect = .null
+    private var shownZoom: CGFloat = 0
+    private var shownPageSize: CGSize = .zero
+
+    /// Shows `pageRect` (page coordinates) of the drawing, at screen resolution
+    /// for a page scroll view zoom of `zoom`. `panelOrigin` is where the
+    /// container's origin sits on the page.
+    func show(pageRect: CGRect, panelOrigin: CGPoint, zoom: CGFloat, pageSize: CGSize) {
+        let rect = pageRect.isNull ? CGRect(origin: panelOrigin, size: .zero) : pageRect
+        guard zoom > 0, rect != shownRect || zoom != shownZoom || pageSize != shownPageSize else { return }
+        shownRect = rect
+        shownZoom = zoom
+        shownPageSize = pageSize
+
+        if abs(zoomScale - zoom) > 0.00001 {
+            minimumZoomScale = min(minimumZoomScale, zoom)
+            maximumZoomScale = max(maximumZoomScale, zoom)
+            zoomScale = zoom
+        }
+        // A fixed zoom also keeps PencilKit's own pinch gesture out of the way.
+        minimumZoomScale = zoom
+        maximumZoomScale = zoom
+        pinchGestureRecognizer?.isEnabled = false
+
+        contentSize = CGSize(width: pageSize.width * zoom, height: pageSize.height * zoom)
+        place(covering: rect, parentOrigin: panelOrigin, zoom: zoom)
+        let offset = CGPoint(x: rect.minX * zoom, y: rect.minY * zoom)
+        if contentOffset != offset { contentOffset = offset }
+    }
 }
 
-final class PanelCanvasContainerView: UIView {
+final class PanelCanvasContainerView: UIView, CanvasViewportObserver {
     private(set) var canvases: [UUID: LayerCanvasView] = [:]
     private let maskLayer = CAShapeLayer()
+
+    /// Panel rectangle and page size, in page coordinates.
+    var panelFrame: CGRect = .zero
+    var pageSize: CGSize = .zero
+    weak var viewport: CanvasViewport? {
+        didSet {
+            guard viewport !== oldValue else { return }
+            oldValue?.removeObserver(self)
+            viewport?.addObserver(self)
+            region = nil
+        }
+    }
+    private var region: ScreenResolutionRegion?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -53,6 +101,27 @@ final class PanelCanvasContainerView: UIView {
     func addCanvas(_ canvas: LayerCanvasView) {
         canvases[canvas.layerID] = canvas
         addSubview(canvas)
+        layoutCanvases()
+    }
+
+    func viewportDidChange(_ viewport: CanvasViewport) { layoutCanvases() }
+
+    /// Points every canvas at the visible part of this panel.
+    func layoutCanvases() {
+        guard pageSize.width > 0, pageSize.height > 0 else { return }
+        let zoom: CGFloat
+        let pageRect: CGRect
+        if let viewport, viewport.pageSize == pageSize {
+            if viewport.needsNewRegion(region) { region = viewport.makeRegion() }
+            zoom = region?.zoom ?? 1
+            pageRect = (region?.rect ?? CGRect(origin: .zero, size: pageSize)).intersection(panelFrame)
+        } else {
+            zoom = 1
+            pageRect = panelFrame
+        }
+        for canvas in canvases.values {
+            canvas.show(pageRect: pageRect, panelOrigin: panelFrame.origin, zoom: zoom, pageSize: pageSize)
+        }
     }
 
     func removeCanvas(_ layerID: UUID) {
@@ -92,6 +161,9 @@ struct PanelCanvasView: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.pageID = pageID
         container.clipPath = UIBezierPath(rect: CGRect(origin: .zero, size: panelFrame.size))
+        container.panelFrame = panelFrame
+        container.pageSize = pageSize
+        container.viewport = session.viewport
 
         // Create / remove canvases to mirror the panel's layers.
         let liveIDs = Set(panel.layers.map(\.id))
@@ -107,15 +179,13 @@ struct PanelCanvasView: UIViewRepresentable {
                 canvas.drawing = session.drawings.drawing(for: layer.id)
                 coordinator.isApplyingDrawing = false
             }
-            // Page-sized canvas, shifted so page coordinates line up.
-            let canvasFrame = CGRect(x: -panelFrame.minX, y: -panelFrame.minY, width: pageSize.width, height: pageSize.height)
-            if canvas.frame != canvasFrame { canvas.frame = canvasFrame }
             canvas.alpha = CGFloat(layer.opacity)
             canvas.isHidden = !layer.isVisible
             canvas.drawingPolicy = pencilOnly ? .pencilOnly : .anyInput
             canvas.isUserInteractionEnabled = drawingEnabled && isActive && layer.kind == activeLayerKind && layer.isVisible
         }
         container.sortCanvases()
+        container.layoutCanvases()
         container.isUserInteractionEnabled = drawingEnabled && isActive
 
         let target = (drawingEnabled && isActive)
@@ -125,6 +195,7 @@ struct PanelCanvasView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ container: PanelCanvasContainerView, coordinator: Coordinator) {
+        container.viewport = nil
         coordinator.focus(nil)
     }
 

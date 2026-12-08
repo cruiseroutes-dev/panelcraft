@@ -1,4 +1,3 @@
-import PencilKit
 import SwiftUI
 import UIKit
 
@@ -7,10 +6,16 @@ import UIKit
 ///
 /// Panning needs **two fingers** and pinch zooms, so single touches are left
 /// for drawing, selecting panels and dragging handles.
+///
+/// The zoom itself is a plain transform, which would magnify pixels. Every
+/// change is published to a `CanvasViewport` so the canvases, borders and
+/// bubbles re-render what is on screen at full screen resolution.
 struct ZoomableScrollView: UIViewRepresentable {
     let contentSize: CGSize
     /// Changing this re-fits the page (e.g. when switching pages).
     let fitToken: AnyHashable
+    /// Receives the zoom and visible page area so content can re-render sharply.
+    let viewport: CanvasViewport
     let content: AnyView
 
     func makeCoordinator() -> Coordinator { Coordinator(rootView: content) }
@@ -18,7 +23,7 @@ struct ZoomableScrollView: UIViewRepresentable {
     func makeUIView(context: Context) -> CenteringScrollView {
         let scrollView = CenteringScrollView()
         scrollView.delegate = context.coordinator
-        scrollView.maximumZoomScale = 8
+        scrollView.maximumZoomScale = 16
         scrollView.minimumZoomScale = 0.1
         scrollView.bouncesZoom = true
         scrollView.showsHorizontalScrollIndicator = false
@@ -36,6 +41,7 @@ struct ZoomableScrollView: UIViewRepresentable {
         scrollView.zoomView = host.view
         scrollView.pageSize = contentSize
         scrollView.contentSize = contentSize
+        scrollView.viewport = viewport
         context.coordinator.fitToken = fitToken
         return scrollView
     }
@@ -72,30 +78,26 @@ struct ZoomableScrollView: UIViewRepresentable {
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            // Re-rasterise PencilKit at the new zoom so strokes stay crisp.
-            let displayScale = scrollView.traitCollection.displayScale
-            Self.applyRenderScale(scale * displayScale, in: host.view)
+            (scrollView as? CenteringScrollView)?.publishViewport(settled: true)
         }
 
-        private static func applyRenderScale(_ scale: CGFloat, in view: UIView) {
-            for sub in view.subviews {
-                if sub is PKCanvasView {
-                    setScaleRecursively(scale, sub)
-                } else {
-                    applyRenderScale(scale, in: sub)
-                }
-            }
+        func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+            if !decelerate { (scrollView as? CenteringScrollView)?.publishViewport(settled: true) }
         }
 
-        private static func setScaleRecursively(_ scale: CGFloat, _ view: UIView) {
-            view.contentScaleFactor = scale
-            view.subviews.forEach { setScaleRecursively(scale, $0) }
+        func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+            (scrollView as? CenteringScrollView)?.publishViewport(settled: true)
+        }
+
+        func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+            (scrollView as? CenteringScrollView)?.publishViewport(settled: true)
         }
     }
 }
 
 final class CenteringScrollView: UIScrollView {
     weak var zoomView: UIView?
+    weak var viewport: CanvasViewport?
     var pageSize: CGSize = .zero
     private var didInitialFit = false
 
@@ -112,8 +114,24 @@ final class CenteringScrollView: UIScrollView {
         if !didInitialFit {
             didInitialFit = true
             zoomScale = fitScale
+            #if DEBUG
+            if let demoZoom = DemoContent.zoom {
+                // CI: look closely at the first panel to check rendering sharpness.
+                zoomScale = fitScale * demoZoom
+                contentOffset = CGPoint(x: 70 * zoomScale, y: 70 * zoomScale)
+            }
+            #endif
         }
         centerContent()
+        publishViewport(settled: !(isZooming || isZoomBouncing || isDragging || isDecelerating
+                                   || pinchGestureRecognizer?.state == .changed))
+    }
+
+    /// Reports the zoom and the visible page area (in page coordinates).
+    func publishViewport(settled: Bool) {
+        guard let viewport, let zoomView, bounds.width > 0 else { return }
+        let visible = convert(bounds, to: zoomView)
+        viewport.update(zoom: zoomScale, visibleRect: visible, pageSize: pageSize, settled: settled)
     }
 
     func fitToScreen(animated: Bool) {

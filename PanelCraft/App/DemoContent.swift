@@ -19,6 +19,11 @@ enum DemoContent {
     static var mode: EditorMode {
         EditorMode(rawValue: UserDefaults.standard.string(forKey: "PanelCraftDemoMode") ?? "") ?? .draw
     }
+    /// Optional zoom (relative to fit-to-screen) to open the page at, e.g. `-PanelCraftDemoZoom 6`.
+    static var zoom: CGFloat? {
+        let value = UserDefaults.standard.double(forKey: "PanelCraftDemoZoom")
+        return isEnabled && value > 0 ? CGFloat(value) : nil
+    }
 
     /// Writes (or rewrites) the sample comic and its exports. Returns its id.
     static func install() -> UUID {
@@ -38,6 +43,12 @@ enum DemoContent {
                     store.set(colorDrawing(in: frame), for: color.id)
                 }
             }
+        }
+
+        // Page 1, first panel: its bottom border line removed (open-edge panel).
+        if let firstID = project.pages[0].orderedPanels.first?.id,
+           let index = project.pages[0].panels.firstIndex(where: { $0.id == firstID }) {
+            project.pages[0].panels[index].hiddenBorders = [.bottom]
         }
 
         // Bubbles on page 1: one of each kind, one crossing a panel border.

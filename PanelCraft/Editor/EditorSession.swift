@@ -30,6 +30,11 @@ final class EditorSession {
     var project: ComicProject
     @ObservationIgnored let drawings: DrawingStore
     @ObservationIgnored let toolPicker = PKToolPicker()
+    /// Live zoom / visible area of the page scroll view (not observed: it changes every frame).
+    @ObservationIgnored let viewport = CanvasViewport()
+    /// The page zoom once a pinch has finished. Editor chrome uses it to keep
+    /// handles a constant size on screen.
+    private(set) var settledZoom: CGFloat = 1
 
     var selectedPageID: UUID
     var activePanelID: UUID?
@@ -58,6 +63,11 @@ final class EditorSession {
         self.activePanelID = project.pages[0].orderedPanels.first?.id
         // Finger drawing is allowed when no Pencil has ever been paired.
         self.pencilOnly = UIPencilInteraction.prefersPencilOnlyDrawing
+        viewport.onSettledZoomChange = { [weak self] zoom in
+            guard let self else { return }
+            // Deferred: this fires from inside the scroll view's layout pass.
+            Task { @MainActor in self.settledZoom = zoom }
+        }
     }
 
     static func open(id: UUID) throws -> EditorSession {
@@ -204,6 +214,36 @@ final class EditorSession {
         let newFractions = PanelLayoutEngine.fractions(afterDragging: divider, start: start, delta: delta)
         mutateCurrentPage(save: false) { page in
             page.layout.modifyNode(withID: divider.nodeID) { $0.fractions = newFractions }
+        }
+    }
+
+    // MARK: Border lines
+
+    func isBorderHidden(_ edge: PanelEdge, panelID: UUID) -> Bool {
+        currentPage.panel(panelID)?.hiddenBorders.contains(edge) ?? false
+    }
+
+    /// Removes one border line of a panel, or brings it back.
+    func setBorder(_ edge: PanelEdge, hidden: Bool, panelID: UUID) {
+        mutateCurrentPage { page in
+            guard let i = page.panels.firstIndex(where: { $0.id == panelID }) else { return }
+            if hidden {
+                page.panels[i].hiddenBorders.insert(edge)
+            } else {
+                page.panels[i].hiddenBorders.remove(edge)
+            }
+        }
+    }
+
+    func toggleBorder(_ edge: PanelEdge, panelID: UUID) {
+        setBorder(edge, hidden: !isBorderHidden(edge, panelID: panelID), panelID: panelID)
+    }
+
+    /// Shows or removes all four border lines of a panel.
+    func setAllBorders(hidden: Bool, panelID: UUID) {
+        mutateCurrentPage { page in
+            guard let i = page.panels.firstIndex(where: { $0.id == panelID }) else { return }
+            page.panels[i].hiddenBorders = hidden ? Set(PanelEdge.allCases) : []
         }
     }
 

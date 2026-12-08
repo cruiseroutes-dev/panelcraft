@@ -25,6 +25,7 @@ shot 1-home     -PanelCraftDemoOpen NO
 shot 2-draw     -PanelCraftDemoMode draw
 shot 3-panels   -PanelCraftDemoMode panels
 shot 4-bubbles  -PanelCraftDemoMode bubbles
+shot 5-zoomed   -PanelCraftDemoMode draw -PanelCraftDemoZoom 6
 
 DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
 cp -R "$DATA/Documents/DemoExports" "$OUT/exports" 2>/dev/null || echo "No exports found"

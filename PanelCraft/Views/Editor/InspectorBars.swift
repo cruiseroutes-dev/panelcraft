@@ -30,6 +30,8 @@ struct PanelInspectorBar: View {
             }
             .disabled(!session.canDeleteActivePanel)
 
+            borderLinesMenu
+
             Divider().frame(height: 24)
 
             sliderControl("Gutter", value: session.project.gutterWidth, range: 6...36, set: { session.setGutter($0) })
@@ -52,6 +54,30 @@ struct PanelInspectorBar: View {
                 pendingTemplate = nil
             }
         }
+    }
+
+    /// Remove or restore single border lines of the selected panel.
+    /// (The same toggles appear as buttons on the panel's edges.)
+    private var borderLinesMenu: some View {
+        Menu {
+            if let id = session.activePanelID, let panel = session.activePanel {
+                Section("Border lines of this panel") {
+                    ForEach(PanelEdge.allCases) { edge in
+                        Toggle(edge.displayName, isOn: Binding(
+                            get: { !panel.hiddenBorders.contains(edge) },
+                            set: { session.setBorder(edge, hidden: !$0, panelID: id) }
+                        ))
+                    }
+                }
+                Button("Show All Lines", systemImage: "square") { session.setAllBorders(hidden: false, panelID: id) }
+                    .disabled(panel.hiddenBorders.isEmpty)
+                Button("Remove All Lines", systemImage: "square.dashed") { session.setAllBorders(hidden: true, panelID: id) }
+                    .disabled(panel.hiddenBorders.count == PanelEdge.allCases.count)
+            }
+        } label: {
+            Label("Border Lines", systemImage: "square.dashed")
+        }
+        .disabled(session.activePanelID == nil)
     }
 
     private func sliderControl(_ title: String, value: CGFloat, range: ClosedRange<CGFloat>,

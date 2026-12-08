@@ -1,8 +1,8 @@
 import SwiftUI
 
-/// Vector annotation layer floating above all panels, so bubbles can cross
-/// panel borders. Interactive only in Bubbles mode (so it never steals
-/// Pencil strokes while drawing).
+/// Touch layer for speech bubbles, floating above all panels so bubbles can
+/// cross panel borders. Interactive only in Bubbles mode (so it never steals
+/// Pencil strokes while drawing). The bubbles are drawn by `PageVectorView`.
 struct SpeechBubbleLayer: View {
     let session: EditorSession
     let page: ComicPage
@@ -57,22 +57,16 @@ private struct BubbleView: View {
         let shape = AbsolutePathShape(cgPath: BubbleGeometry.outlinePath(for: bubble))
         let textRect = BubbleGeometry.textRect(for: bubble)
 
+        // The bubble itself (outline, fill, lettering) is drawn by `PageVectorView`
+        // so it stays sharp at any zoom; this view only handles touches and
+        // hosts the text field while editing.
         ZStack(alignment: .topLeading) {
-            shape.fill(Color.white)
-            shape.stroke(Color.black, style: StrokeStyle(lineWidth: BubbleGeometry.strokeWidth, lineJoin: .round))
+            shape.fill(Color.clear)
 
             if isEditing {
                 BubbleTextEditor(session: session, bubble: bubble)
                     .frame(width: textRect.width, height: textRect.height)
                     .position(x: textRect.midX, y: textRect.midY)
-            } else {
-                Text(bubble.displayText)
-                    .font(.custom(bubble.fontName, fixedSize: bubble.fontSize))
-                    .multilineTextAlignment(bubble.alignment.textAlignment)
-                    .foregroundStyle(.black)
-                    .frame(width: textRect.width, height: textRect.height, alignment: bubble.alignment.frameAlignment)
-                    .position(x: textRect.midX, y: textRect.midY)
-                    .allowsHitTesting(false)
             }
         }
         .contentShape(shape)
@@ -219,14 +213,6 @@ private struct BubbleTextEditor: View {
 
 extension BubbleTextAlignment {
     var textAlignment: TextAlignment {
-        switch self {
-        case .leading: .leading
-        case .center: .center
-        case .trailing: .trailing
-        }
-    }
-
-    var frameAlignment: Alignment {
         switch self {
         case .leading: .leading
         case .center: .center

@@ -29,12 +29,14 @@ Paths in the table below are relative to `PanelCraft/`.
 | Persistence | `Persistence/ProjectArchive.swift`: `Documents/Comics/<id>.panelcraft/{project.json, thumbnail.png, Drawings/<layer>.pkdrawing}`. Autosaves 1.5 s after edits and when the app goes to the background. |
 | Editor state | `Editor/EditorSession.swift` (`@Observable`). All mutations go through it. |
 | PencilKit | `Views/Canvas/PanelCanvasView.swift`: one page-sized `PKCanvasView` per layer (Sketch / Color / Ink). Each is offset inside a container clipped to its panel, so strokes are stored in page coordinates and can't show up in gutters. Only the active panel's active layer accepts input. A shared `PKToolPicker` follows the active canvas. |
-| Zoom / pan | `Views/Canvas/ZoomableScrollView.swift`: the SwiftUI page is hosted in a `UIScrollView`. Pinch zooms and two-finger drag pans. PencilKit is re-rasterised at the new zoom so strokes stay sharp. |
+| Zoom / pan | `Views/Canvas/ZoomableScrollView.swift`: the SwiftUI page is hosted in a `UIScrollView` (up to 16× zoom). Pinch zooms and two-finger drag pans. Each change is published to `Editor/CanvasViewport.swift`. PencilKit canvases then cover only the visible part of their panel and use PencilKit's own zoom, under a `1/zoom` transform, so strokes render at native screen resolution, including while you draw. Borders, bubbles and lettering are drawn the same way by `Views/Canvas/PageVectorView.swift`, which uses the exporters' CoreGraphics code. |
+| Panel borders | `Geometry/PanelBorderGeometry.swift`: one filled strip per panel edge. `ComicPanel.hiddenBorders` lists the edges whose line was removed. |
 | Export | `Export/ComicRenderer.swift`: PNG, JPEG (adjustable quality) and multi-page `PDFDocument`. Pencil art is rendered at 150, 300 or 600 DPI. Borders, bubbles and lettering stay vector in the PDF. Files go out through `UIActivityViewController`. |
 
 ## Using it
 
 - **Draw mode**: tap a panel to make it active, then draw with Apple Pencil. The toolbar toggle switches between Pencil-only and finger drawing. Pick the Sketch, Color or Ink layer from the layer menu.
 - **Panels mode**: drag any gutter to resize the panels next to it. Use the bottom bar to split or delete the selected panel, apply a layout template, and set gutter (6–36 pt), border and margin.
+- **Removing single border lines**: in Panels mode, the selected panel shows a red **–** button just inside each edge. Tap it to remove that one line. Removed lines show as a faint dashed guide (in Panels mode only, never in exports), and the button turns into a blue **+** that brings the line back. The **Border Lines** menu in the bottom bar has the same toggles plus Show All / Remove All.
 - **Bubbles mode**: tap empty space to place a bubble (Speech, Thought, Shout or Caption). Double-tap a bubble to edit its text. Drag the body to move it, a corner to resize it, and the orange dot to aim the tail.
 - **Pages sidebar**: add pages from a template; duplicate, insert or delete from the context menu; tap **Reorder** to drag pages into a new order.

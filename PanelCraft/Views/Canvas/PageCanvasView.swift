@@ -8,6 +8,7 @@ struct PageWorkspaceView: View {
         ZoomableScrollView(
             contentSize: session.project.pageSize,
             fitToken: session.selectedPageID,
+            viewport: session.viewport,
             content: AnyView(PageContentView(session: session))
         )
         .background(Color(uiColor: .systemGray5))
@@ -50,11 +51,18 @@ struct PageContentView: View {
                 }
             }
 
-            PanelBordersView(layout: layout,
-                             borderWidth: project.borderWidth,
-                             highlightedPanelID: mode == .bubbles ? nil : session.activePanelID,
-                             mode: mode)
-                .allowsHitTesting(false)
+            // Borders, bubble art and lettering, rendered sharply at any zoom.
+            PageVectorView(viewport: session.viewport, content: PageVectorContent(
+                page: page,
+                panelFrames: layout.panelFrames,
+                pageSize: project.pageSize,
+                borderWidth: project.borderWidth,
+                highlightedPanelID: mode == .bubbles ? nil : session.activePanelID,
+                dashedHighlight: mode != .panels,
+                showsRemovedBorders: mode == .panels,
+                editingBubbleID: mode == .bubbles ? session.editingBubbleID : nil
+            ))
+            .allowsHitTesting(false)
 
             if mode != .bubbles {
                 PanelSelectionLayer(session: session, layout: layout, page: page, mode: mode)
@@ -62,6 +70,9 @@ struct PageContentView: View {
 
             if mode == .panels {
                 PanelEditOverlay(session: session, layout: layout)
+                if let id = session.activePanelID, let panel = page.panel(id), let frame = layout.panelFrames[id] {
+                    PanelBorderLineControls(session: session, panel: panel, frame: frame)
+                }
             }
 
             SpeechBubbleLayer(session: session, page: page, isInteractive: mode == .bubbles)
@@ -74,31 +85,6 @@ struct PageContentView: View {
 
 enum PageSpace {
     static let name = "page"
-}
-
-/// Crisp black panel borders plus the active-panel highlight.
-struct PanelBordersView: View {
-    let layout: PageLayout
-    let borderWidth: CGFloat
-    let highlightedPanelID: UUID?
-    let mode: EditorMode
-
-    var body: some View {
-        Canvas { context, _ in
-            if borderWidth > 0 {
-                for frame in layout.panelFrames.values {
-                    context.stroke(Path(frame.insetBy(dx: borderWidth / 2, dy: borderWidth / 2)),
-                                   with: .color(.black),
-                                   style: StrokeStyle(lineWidth: borderWidth, lineJoin: .miter))
-                }
-            }
-            if let id = highlightedPanelID, let frame = layout.panelFrames[id] {
-                let ring = frame.insetBy(dx: -3, dy: -3)
-                context.stroke(Path(ring), with: .color(.accentColor),
-                               style: StrokeStyle(lineWidth: 2, dash: mode == .panels ? [] : [6, 4]))
-            }
-        }
-    }
 }
 
 /// Tap targets that make a panel the active one. In draw mode the active

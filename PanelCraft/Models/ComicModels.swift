@@ -47,13 +47,43 @@ struct PanelLayer: Codable, Hashable, Identifiable, Sendable {
 
 // MARK: - Panels
 
+/// One side of a panel's border.
+enum PanelEdge: String, Codable, CaseIterable, Identifiable, Sendable {
+    case top, left, bottom, right
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .top: "Top"
+        case .left: "Left"
+        case .bottom: "Bottom"
+        case .right: "Right"
+        }
+    }
+}
+
 struct ComicPanel: Codable, Hashable, Identifiable, Sendable {
     var id: UUID = UUID()
     var layers: [PanelLayer] = LayerKind.allCases.map(PanelLayer.init(kind:))
+    /// Border lines the artist removed from this panel (e.g. for an open, borderless edge).
+    var hiddenBorders: Set<PanelEdge> = []
 
     func layer(_ kind: LayerKind) -> PanelLayer? { layers.first { $0.kind == kind } }
 
     var orderedLayers: [PanelLayer] { layers.sorted { $0.kind.zOrder < $1.kind.zOrder } }
+
+    private enum CodingKeys: String, CodingKey { case id, layers, hiddenBorders }
+}
+
+extension ComicPanel {
+    /// Projects saved before per-edge borders existed have no `hiddenBorders` key.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        layers = try container.decode([PanelLayer].self, forKey: .layers)
+        hiddenBorders = try container.decodeIfPresent(Set<PanelEdge>.self, forKey: .hiddenBorders) ?? []
+    }
 }
 
 // MARK: - Speech bubbles
