@@ -427,24 +427,27 @@ final class EditorSession {
     private static func lineMask(_ drawing: PKDrawing, frame: CGRect, scale: CGFloat) -> SmartFill.Mask? {
         let width = Int((frame.width * scale).rounded(.up)), height = Int((frame.height * scale).rounded(.up))
         guard width > 0, height > 0 else { return nil }
-        var alpha = [UInt8](repeating: 0, count: width * height)
+        var bits = [UInt8](repeating: 0, count: width * height)
         if !drawing.strokes.isEmpty {
             var image: CGImage?
             UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
                 image = drawing.image(from: frame, scale: scale).cgImage
             }
             guard let image else { return nil }
-            let drawn = alpha.withUnsafeMutableBytes { buffer -> Bool in
+            var rgba = [UInt8](repeating: 0, count: width * height * 4)
+            let drawn = rgba.withUnsafeMutableBytes { buffer -> Bool in
                 guard let context = CGContext(data: buffer.baseAddress, width: width, height: height,
-                                              bitsPerComponent: 8, bytesPerRow: width, space: nil,
-                                              bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return false }
+                                              bitsPerComponent: 8, bytesPerRow: width * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
                 context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
                 return true
             }
             guard drawn else { return nil }
+            // Faint, anti-aliased edges don't count as walls.
+            for i in 0..<(width * height) where rgba[i * 4 + 3] > 90 { bits[i] = 1 }
         }
-        // Faint, anti-aliased edges don't count as walls.
-        return SmartFill.Mask(width: width, height: height, bits: alpha.map { $0 > 90 ? 1 : 0 })
+        return SmartFill.Mask(width: width, height: height, bits: bits)
     }
 
     // MARK: Drawing changes (called by PencilKit canvases)
