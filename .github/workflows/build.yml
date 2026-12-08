@@ -1,0 +1,64 @@
+name: Build iPad app
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain info
+        run: |
+          xcodebuild -version
+          xcrun simctl list runtimes | grep -i ios || true
+
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Pick an iPad simulator
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          ios = sorted((k for k in devices if ".iOS-" in k), key=lambda k: [int(x) for x in k.split("iOS-")[1].split("-")])
+          for runtime in reversed(ios):
+              pads = [d for d in devices[runtime] if "iPad" in d["name"]]
+              pros = [d for d in pads if "iPad Pro" in d["name"]] or pads
+              if pros:
+                  print(pros[0]["udid"]); break
+          ')
+          echo "Using simulator $UDID"
+          xcrun simctl list devices | grep "$UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          status=0
+          xcodebuild -project PanelCraft.xcodeproj -scheme PanelCraft -configuration Debug \
+            -destination "id=${{ steps.sim.outputs.udid }}" -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || status=$?
+          echo "---- errors & warnings (PanelCraft sources) ----"
+          grep -E "(error|warning):" build.log | grep -v "^ld: warning" | sort -u | head -150 || true
+          tail -5 build.log
+          exit $status
+
+      - name: Launch, screenshot & export
+        if: success()
+        run: ci/screenshots.sh "${{ steps.sim.outputs.udid }}" build/Build/Products/Debug-iphonesimulator/PanelCraft.app artifacts
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: panelcraft-results
+          path: |
+            build.log
+            artifacts/
+          if-no-files-found: warn

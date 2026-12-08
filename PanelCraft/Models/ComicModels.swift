@@ -1,0 +1,204 @@
+import CoreGraphics
+import Foundation
+
+// MARK: - Layers
+
+/// Per-panel drawing layers, listed bottom → top.
+enum LayerKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case sketch
+    case color
+    case ink
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .sketch: "Sketch"
+        case .color: "Color"
+        case .ink: "Ink"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .sketch: "pencil.and.scribble"
+        case .color: "paintpalette"
+        case .ink: "pencil.tip"
+        }
+    }
+
+    var defaultOpacity: Double { self == .sketch ? 0.45 : 1.0 }
+
+    /// Stacking order (higher draws on top).
+    var zOrder: Int { LayerKind.allCases.firstIndex(of: self) ?? 0 }
+}
+
+struct PanelLayer: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var kind: LayerKind
+    var isVisible: Bool = true
+    var opacity: Double
+
+    init(kind: LayerKind) {
+        self.kind = kind
+        self.opacity = kind.defaultOpacity
+    }
+}
+
+// MARK: - Panels
+
+struct ComicPanel: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var layers: [PanelLayer] = LayerKind.allCases.map(PanelLayer.init(kind:))
+
+    func layer(_ kind: LayerKind) -> PanelLayer? { layers.first { $0.kind == kind } }
+
+    var orderedLayers: [PanelLayer] { layers.sorted { $0.kind.zOrder < $1.kind.zOrder } }
+}
+
+// MARK: - Speech bubbles
+
+enum BubbleKind: String, Codable, CaseIterable, Identifiable, Sendable {
+    case speech
+    case thought
+    case shout
+    case caption
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .speech: "Speech"
+        case .thought: "Thought"
+        case .shout: "Shout"
+        case .caption: "Caption"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .speech: "bubble.left"
+        case .thought: "cloud"
+        case .shout: "burst"
+        case .caption: "text.below.photo"
+        }
+    }
+
+    var supportsTail: Bool { self != .caption }
+}
+
+enum BubbleTextAlignment: String, Codable, CaseIterable, Identifiable, Sendable {
+    case leading, center, trailing
+    var id: String { rawValue }
+    var systemImage: String {
+        switch self {
+        case .leading: "text.alignleft"
+        case .center: "text.aligncenter"
+        case .trailing: "text.alignright"
+        }
+    }
+}
+
+/// Comic-friendly fonts that ship with iPadOS.
+enum ComicFont: String, CaseIterable, Identifiable, Sendable {
+    case chalkboard = "ChalkboardSE-Bold"
+    case markerFelt = "MarkerFelt-Wide"
+    case noteworthy = "Noteworthy-Bold"
+    case avenirCondensed = "AvenirNextCondensed-DemiBold"
+    case americanTypewriter = "AmericanTypewriter-Semibold"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .chalkboard: "Chalkboard"
+        case .markerFelt: "Marker Felt"
+        case .noteworthy: "Noteworthy"
+        case .avenirCondensed: "Avenir Condensed"
+        case .americanTypewriter: "Typewriter"
+        }
+    }
+}
+
+struct SpeechBubble: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var kind: BubbleKind = .speech
+    /// Body bounds in page coordinates.
+    var frame: CGRect
+    /// Where the tail points, in page coordinates. Independent of the body.
+    var tailTip: CGPoint
+    var showsTail: Bool = true
+    var text: String = ""
+    var fontName: String = ComicFont.chalkboard.rawValue
+    var fontSize: CGFloat = 13
+    var alignment: BubbleTextAlignment = .center
+    var isUppercase: Bool = true
+
+    var displayText: String { isUppercase ? text.uppercased() : text }
+
+    static let minimumSize = CGSize(width: 48, height: 32)
+}
+
+// MARK: - Pages & project
+
+struct ComicPage: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var layout: LayoutNode
+    var panels: [ComicPanel]
+    var bubbles: [SpeechBubble] = []
+
+    init(template: LayoutTemplate) {
+        let made = template.make()
+        layout = made.root
+        panels = made.panelIDs.map { ComicPanel(id: $0) }
+    }
+
+    func panel(_ id: UUID?) -> ComicPanel? {
+        guard let id else { return nil }
+        return panels.first { $0.id == id }
+    }
+
+    /// Panels in reading order (as laid out by the tree).
+    var orderedPanels: [ComicPanel] {
+        let byID = Dictionary(uniqueKeysWithValues: panels.map { ($0.id, $0) })
+        return layout.panelIDs.compactMap { byID[$0] }
+    }
+
+    var allLayerIDs: [UUID] { panels.flatMap { $0.layers.map(\.id) } }
+}
+
+struct ComicProject: Codable, Hashable, Identifiable, Sendable {
+    static let currentFormatVersion = 1
+
+    var formatVersion: Int = ComicProject.currentFormatVersion
+    var id: UUID = UUID()
+    var title: String
+    var preset: PagePreset
+    var pageSize: CGSize
+    /// Uniform white space between panels, in points.
+    var gutterWidth: CGFloat = 16
+    /// Black panel border stroke width, in points.
+    var borderWidth: CGFloat = 2.5
+    /// Distance from the trim edge to the outer panel edges, in points.
+    var margin: CGFloat
+    var createdAt: Date = Date()
+    var modifiedAt: Date = Date()
+    var pages: [ComicPage]
+
+    init(title: String, preset: PagePreset, firstPageTemplate: LayoutTemplate = .classicSix, pageCount: Int = 1) {
+        self.title = title
+        self.preset = preset
+        self.pageSize = preset.pointSize
+        self.margin = preset.defaultMargin
+        self.pages = (0..<max(1, pageCount)).map { _ in ComicPage(template: firstPageTemplate) }
+    }
+
+    var pageBounds: CGRect { CGRect(origin: .zero, size: pageSize) }
+    var contentRect: CGRect { pageBounds.insetBy(dx: margin, dy: margin) }
+
+    func layout(for page: ComicPage) -> PageLayout {
+        PanelLayoutEngine.compute(root: page.layout, contentRect: contentRect, gutter: gutterWidth)
+    }
+
+    var allLayerIDs: Set<UUID> { Set(pages.flatMap(\.allLayerIDs)) }
+}

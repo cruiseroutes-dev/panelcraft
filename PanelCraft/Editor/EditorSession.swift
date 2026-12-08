@@ -1,0 +1,340 @@
+import Foundation
+import Observation
+import PencilKit
+import UIKit
+
+enum EditorMode: String, CaseIterable, Identifiable, Sendable {
+    case draw, panels, bubbles
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .draw: "Draw"
+        case .panels: "Panels"
+        case .bubbles: "Bubbles"
+        }
+    }
+    var systemImage: String {
+        switch self {
+        case .draw: "pencil.tip.crop.circle"
+        case .panels: "rectangle.split.2x2"
+        case .bubbles: "bubble.left.and.bubble.right"
+        }
+    }
+}
+
+/// All editing state for one open comic. Every model mutation goes through
+/// this type so autosave and thumbnail invalidation happen in one place.
+@MainActor
+@Observable
+final class EditorSession {
+    var project: ComicProject
+    @ObservationIgnored let drawings: DrawingStore
+    @ObservationIgnored let toolPicker = PKToolPicker()
+
+    var selectedPageID: UUID
+    var activePanelID: UUID?
+    var activeLayerKind: LayerKind = .ink
+    var mode: EditorMode = .draw {
+        didSet {
+            if mode != .bubbles { editingBubbleID = nil }
+        }
+    }
+    var selectedBubbleID: UUID?
+    var editingBubbleID: UUID?
+    var newBubbleKind: BubbleKind = .speech
+    /// When true only Apple Pencil draws; fingers pan/zoom/select.
+    var pencilOnly: Bool = true
+    /// Bumped per page when its drawings change, to refresh thumbnails.
+    private(set) var drawingRevisions: [UUID: Int] = [:]
+    private(set) var lastSaveError: String?
+
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var revisionTasks: [UUID: Task<Void, Never>] = [:]
+
+    init(project: ComicProject, drawings: DrawingStore) {
+        self.project = project
+        self.drawings = drawings
+        self.selectedPageID = project.pages[0].id
+        self.activePanelID = project.pages[0].orderedPanels.first?.id
+        // Finger drawing is allowed when no Pencil has ever been paired.
+        self.pencilOnly = UIPencilInteraction.prefersPencilOnlyDrawing
+    }
+
+    static func open(id: UUID) throws -> EditorSession {
+        let project = try ProjectArchive.loadProject(id: id)
+        return EditorSession(project: project, drawings: DrawingStore(drawings: ProjectArchive.loadDrawings(for: project)))
+    }
+
+    // MARK: Derived state
+
+    var currentPageIndex: Int {
+        project.pages.firstIndex { $0.id == selectedPageID } ?? 0
+    }
+
+    var currentPage: ComicPage { project.pages[currentPageIndex] }
+
+    var currentLayout: PageLayout { project.layout(for: currentPage) }
+
+    var selectedBubble: SpeechBubble? {
+        guard let selectedBubbleID else { return nil }
+        return currentPage.bubbles.first { $0.id == selectedBubbleID }
+    }
+
+    var activePanel: ComicPanel? { currentPage.panel(activePanelID) }
+
+    func revision(of pageID: UUID) -> Int { drawingRevisions[pageID, default: 0] }
+
+    // MARK: Pages
+
+    func selectPage(_ id: UUID) {
+        guard id != selectedPageID, let page = project.pages.first(where: { $0.id == id }) else { return }
+        selectedPageID = id
+        activePanelID = page.orderedPanels.first?.id
+        selectedBubbleID = nil
+        editingBubbleID = nil
+    }
+
+    func addPage(template: LayoutTemplate, after pageID: UUID? = nil) {
+        let page = ComicPage(template: template)
+        let index = pageID.flatMap { id in project.pages.firstIndex { $0.id == id } }.map { $0 + 1 } ?? project.pages.count
+        project.pages.insert(page, at: index)
+        changed()
+        selectPage(page.id)
+    }
+
+    func duplicatePage(_ pageID: UUID) {
+        guard let index = project.pages.firstIndex(where: { $0.id == pageID }) else { return }
+        let source = project.pages[index]
+        var copy = source
+        copy.id = UUID()
+        var panelMap: [UUID: UUID] = [:]
+        copy.panels = source.panels.map { panel in
+            var newPanel = panel
+            newPanel.id = UUID()
+            panelMap[panel.id] = newPanel.id
+            newPanel.layers = panel.layers.map { layer in
+                var newLayer = layer
+                newLayer.id = UUID()
+                if let drawing = drawings.drawings[layer.id] { drawings.set(drawing, for: newLayer.id) }
+                return newLayer
+            }
+            return newPanel
+        }
+        copy.layout = source.layout.remappingPanels(panelMap)
+        copy.bubbles = source.bubbles.map { var b = $0; b.id = UUID(); return b }
+        project.pages.insert(copy, at: index + 1)
+        changed()
+        selectPage(copy.id)
+    }
+
+    func deletePage(_ pageID: UUID) {
+        guard project.pages.count > 1, let index = project.pages.firstIndex(where: { $0.id == pageID }) else { return }
+        let removed = project.pages.remove(at: index)
+        for id in removed.allLayerIDs { drawings.remove(id) }
+        if selectedPageID == pageID {
+            selectedPageID = project.pages[min(index, project.pages.count - 1)].id
+            activePanelID = currentPage.orderedPanels.first?.id
+            selectedBubbleID = nil
+        }
+        changed()
+    }
+
+    func movePages(from source: IndexSet, to destination: Int) {
+        project.pages.move(fromOffsets: source, toOffset: destination)
+        changed()
+    }
+
+    // MARK: Panels
+
+    /// Replaces the current page's layout. Existing panels are reused in
+    /// reading order so art survives; surplus panels (and their art) are dropped.
+    func applyTemplate(_ template: LayoutTemplate) {
+        let made = template.make()
+        let index = currentPageIndex
+        var page = project.pages[index]
+        let old = page.orderedPanels
+        var panels: [ComicPanel] = []
+        var map: [UUID: UUID] = [:]
+        for (i, newID) in made.panelIDs.enumerated() {
+            if i < old.count {
+                map[newID] = old[i].id
+                panels.append(old[i])
+            } else {
+                panels.append(ComicPanel(id: newID))
+            }
+        }
+        for dropped in old.dropFirst(made.panelIDs.count) {
+            for layer in dropped.layers { drawings.remove(layer.id) }
+        }
+        page.layout = made.root.remappingPanels(map)
+        page.panels = panels
+        project.pages[index] = page
+        activePanelID = page.orderedPanels.first?.id
+        changed(page: page.id)
+    }
+
+    func splitActivePanel(axis: LayoutNode.Axis) {
+        guard let target = activePanelID else { return }
+        let newPanel = ComicPanel()
+        mutateCurrentPage { page in
+            if page.layout.split(panelID: target, newPanelID: newPanel.id, axis: axis) {
+                page.panels.append(newPanel)
+            }
+        }
+        activePanelID = newPanel.id
+    }
+
+    var canDeleteActivePanel: Bool { activePanelID != nil && currentPage.panels.count > 1 }
+
+    func deleteActivePanel() {
+        guard canDeleteActivePanel, let target = activePanelID else { return }
+        mutateCurrentPage { page in
+            guard page.layout.remove(panelID: target) else { return }
+            if let panel = page.panel(target) { for layer in panel.layers { drawings.remove(layer.id) } }
+            page.panels.removeAll { $0.id == target }
+        }
+        activePanelID = currentPage.orderedPanels.first?.id
+    }
+
+    func fractions(of nodeID: UUID) -> [Double] {
+        currentPage.layout.node(withID: nodeID)?.fractions ?? []
+    }
+
+    func dragDivider(_ divider: PanelDivider, start: [Double], delta: CGFloat) {
+        let newFractions = PanelLayoutEngine.fractions(afterDragging: divider, start: start, delta: delta)
+        mutateCurrentPage(save: false) { page in
+            page.layout.modifyNode(withID: divider.nodeID) { $0.fractions = newFractions }
+        }
+    }
+
+    func setGutter(_ value: CGFloat) { project.gutterWidth = value; changedAllPages() }
+    func setBorderWidth(_ value: CGFloat) { project.borderWidth = value; changedAllPages() }
+    func setMargin(_ value: CGFloat) { project.margin = value; changedAllPages() }
+
+    // MARK: Layers
+
+    func setLayerVisible(_ kind: LayerKind, visible: Bool, allPanels: Bool) {
+        mutateCurrentPage { page in
+            for p in page.panels.indices where allPanels || page.panels[p].id == activePanelID {
+                for l in page.panels[p].layers.indices where page.panels[p].layers[l].kind == kind {
+                    page.panels[p].layers[l].isVisible = visible
+                }
+            }
+        }
+    }
+
+    func clearActiveLayer() {
+        guard let layer = activePanel?.layer(activeLayerKind) else { return }
+        drawings.set(PKDrawing(), for: layer.id)
+        // Bump the panel so its canvases reload from the store.
+        clearedLayerToken &+= 1
+        drawingDidChange(pageID: selectedPageID)
+    }
+
+    /// Changes whenever a layer is cleared programmatically, so canvases resync.
+    private(set) var clearedLayerToken = 0
+
+    // MARK: Bubbles
+
+    func addBubble(at point: CGPoint) {
+        let kind = newBubbleKind
+        let size = kind == .caption ? CGSize(width: 170, height: 48) : CGSize(width: 150, height: 92)
+        var origin = CGPoint(x: point.x - size.width / 2, y: point.y - size.height / 2)
+        origin.x = min(max(origin.x, 4), project.pageSize.width - size.width - 4)
+        origin.y = min(max(origin.y, 4), project.pageSize.height - size.height - 4)
+        let frame = CGRect(origin: origin, size: size)
+        var bubble = SpeechBubble(kind: kind, frame: frame,
+                                  tailTip: CGPoint(x: frame.midX - 24, y: frame.maxY + 56))
+        if kind == .caption {
+            bubble.showsTail = false
+            bubble.alignment = .leading
+        }
+        if kind == .shout { bubble.fontName = ComicFont.markerFelt.rawValue; bubble.fontSize = 16 }
+        mutateCurrentPage { $0.bubbles.append(bubble) }
+        selectedBubbleID = bubble.id
+        editingBubbleID = bubble.id
+    }
+
+    func updateBubble(_ id: UUID, save: Bool = true, _ body: (inout SpeechBubble) -> Void) {
+        mutateCurrentPage(save: save) { page in
+            guard let i = page.bubbles.firstIndex(where: { $0.id == id }) else { return }
+            body(&page.bubbles[i])
+        }
+    }
+
+    func deleteBubble(_ id: UUID) {
+        mutateCurrentPage { $0.bubbles.removeAll { $0.id == id } }
+        if selectedBubbleID == id { selectedBubbleID = nil }
+        if editingBubbleID == id { editingBubbleID = nil }
+    }
+
+    func bringBubbleToFront(_ id: UUID) {
+        mutateCurrentPage { page in
+            guard let i = page.bubbles.firstIndex(where: { $0.id == id }) else { return }
+            page.bubbles.append(page.bubbles.remove(at: i))
+        }
+    }
+
+    func endBubbleEditing() {
+        if let id = editingBubbleID, let bubble = currentPage.bubbles.first(where: { $0.id == id }),
+           bubble.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, bubble.kind == .caption {
+            // Keep empty speech bubbles (artists often letter later) but drop empty captions.
+            deleteBubble(id)
+        }
+        editingBubbleID = nil
+    }
+
+    // MARK: Drawing changes (called by PencilKit canvases)
+
+    func drawingChanged(_ drawing: PKDrawing, layerID: UUID, pageID: UUID) {
+        drawings.set(drawing, for: layerID)
+        drawingDidChange(pageID: pageID)
+    }
+
+    private func drawingDidChange(pageID: UUID) {
+        scheduleSave()
+        revisionTasks[pageID]?.cancel()
+        revisionTasks[pageID] = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            self?.drawingRevisions[pageID, default: 0] += 1
+        }
+    }
+
+    // MARK: Mutation plumbing & saving
+
+    private func mutateCurrentPage(save: Bool = true, _ body: (inout ComicPage) -> Void) {
+        let index = currentPageIndex
+        body(&project.pages[index])
+        if save { changed(page: project.pages[index].id) }
+    }
+
+    private func changed(page: UUID? = nil) {
+        project.modifiedAt = Date()
+        scheduleSave()
+    }
+
+    private func changedAllPages() { changed() }
+
+    func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            self?.saveNow()
+        }
+    }
+
+    func saveNow() {
+        saveTask?.cancel()
+        saveTask = nil
+        project.modifiedAt = Date()
+        let thumbnail = ComicRenderer.thumbnailPNG(project: project, drawings: drawings, maxDimension: 360)
+        do {
+            try ProjectArchive.save(project, changedDrawings: drawings.takeDirty(), thumbnailPNG: thumbnail)
+            lastSaveError = nil
+        } catch {
+            lastSaveError = error.localizedDescription
+        }
+    }
+}

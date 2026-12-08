@@ -1,0 +1,144 @@
+import SwiftUI
+
+/// Floating controls for Panel Edit Mode.
+struct PanelInspectorBar: View {
+    let session: EditorSession
+    @State private var pendingTemplate: LayoutTemplate?
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Menu {
+                ForEach(LayoutTemplate.allCases) { template in
+                    Button(template.displayName, systemImage: template.systemImage) { pendingTemplate = template }
+                }
+            } label: {
+                Label("Layout", systemImage: "rectangle.3.group")
+            }
+
+            Divider().frame(height: 24)
+
+            Button { session.splitActivePanel(axis: .columns) } label: {
+                Label("Split Left/Right", systemImage: "rectangle.split.2x1")
+            }
+            .disabled(session.activePanelID == nil)
+            Button { session.splitActivePanel(axis: .rows) } label: {
+                Label("Split Top/Bottom", systemImage: "rectangle.split.1x2")
+            }
+            .disabled(session.activePanelID == nil)
+            Button(role: .destructive) { session.deleteActivePanel() } label: {
+                Label("Delete Panel", systemImage: "rectangle.badge.minus")
+            }
+            .disabled(!session.canDeleteActivePanel)
+
+            Divider().frame(height: 24)
+
+            sliderControl("Gutter", value: session.project.gutterWidth, range: 6...36, set: { session.setGutter($0) })
+            sliderControl("Border", value: session.project.borderWidth, range: 0...8, set: { session.setBorderWidth($0) })
+            sliderControl("Margin", value: session.project.margin, range: 8...72, set: { session.setMargin($0) })
+        }
+        .labelStyle(.iconOnly)
+        .font(.title3)
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+        .confirmationDialog(
+            "Apply the \(pendingTemplate?.displayName ?? "") layout? Existing art is kept in reading order; extra panels are removed.",
+            isPresented: Binding(get: { pendingTemplate != nil }, set: { if !$0 { pendingTemplate = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Apply Layout") {
+                if let pendingTemplate { session.applyTemplate(pendingTemplate) }
+                pendingTemplate = nil
+            }
+        }
+    }
+
+    private func sliderControl(_ title: String, value: CGFloat, range: ClosedRange<CGFloat>,
+                               set: @escaping @MainActor (CGFloat) -> Void) -> some View {
+        VStack(spacing: 0) {
+            Text("\(title) \(Int(value.rounded())) pt").font(.caption2).foregroundStyle(.secondary)
+            Slider(value: Binding(get: { value }, set: { set($0.rounded()) }), in: range)
+                .frame(width: 96)
+        }
+    }
+}
+
+/// Floating controls for Bubbles mode: new-bubble type, then styling of the selection.
+struct BubbleInspectorBar: View {
+    let session: EditorSession
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Picker("New Bubble", selection: Binding(get: { session.newBubbleKind }, set: { session.newBubbleKind = $0 })) {
+                ForEach(BubbleKind.allCases) { Label($0.displayName, systemImage: $0.systemImage).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 200)
+            .labelStyle(.iconOnly)
+
+            if let bubble = session.selectedBubble {
+                Divider().frame(height: 24)
+                selectionControls(bubble)
+            } else {
+                Text("Tap the page to place a bubble").font(.callout).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 10)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+    }
+
+    @ViewBuilder
+    private func selectionControls(_ bubble: SpeechBubble) -> some View {
+        let id = bubble.id
+        Menu {
+            Picker("Type", selection: Binding(get: { bubble.kind }, set: { kind in
+                session.updateBubble(id) { $0.kind = kind; if kind == .caption { $0.showsTail = false } }
+            })) {
+                ForEach(BubbleKind.allCases) { Label($0.displayName, systemImage: $0.systemImage).tag($0) }
+            }
+        } label: { Image(systemName: bubble.kind.systemImage) }
+
+        Menu {
+            Picker("Font", selection: Binding(get: { bubble.fontName }, set: { name in session.updateBubble(id) { $0.fontName = name } })) {
+                ForEach(ComicFont.allCases) { font in
+                    Text(font.displayName).font(.custom(font.rawValue, size: 17)).tag(font.rawValue)
+                }
+            }
+        } label: { Image(systemName: "textformat") }
+
+        Stepper(value: Binding(get: { bubble.fontSize }, set: { size in session.updateBubble(id) { $0.fontSize = size } }),
+                in: 7...48, step: 1) {
+            Text("\(Int(bubble.fontSize)) pt").font(.callout.monospacedDigit())
+        }
+        .fixedSize()
+
+        Picker("Alignment", selection: Binding(get: { bubble.alignment }, set: { a in session.updateBubble(id) { $0.alignment = a } })) {
+            ForEach(BubbleTextAlignment.allCases) { Image(systemName: $0.systemImage).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 110)
+
+        Toggle(isOn: Binding(get: { bubble.isUppercase }, set: { v in session.updateBubble(id) { $0.isUppercase = v } })) {
+            Image(systemName: "textformat.size.larger")
+        }
+        .toggleStyle(.button)
+        .help("All caps lettering")
+
+        if bubble.kind.supportsTail {
+            Toggle(isOn: Binding(get: { bubble.showsTail }, set: { v in session.updateBubble(id) { $0.showsTail = v } })) {
+                Image(systemName: "arrow.down.left")
+            }
+            .toggleStyle(.button)
+            .help("Show tail")
+        }
+
+        Button { session.editingBubbleID = id } label: { Image(systemName: "character.cursor.ibeam") }
+            .help("Edit text")
+        Button { session.bringBubbleToFront(id) } label: { Image(systemName: "square.3.layers.3d.top.filled") }
+            .help("Bring to front")
+        Button(role: .destructive) { session.deleteBubble(id) } label: { Image(systemName: "trash") }
+    }
+}
