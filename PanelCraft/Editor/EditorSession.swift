@@ -60,8 +60,7 @@ final class EditorSession {
     }
     var fillColor: UIColor = .systemYellow
     var fillGap: FillGap = .small
-    /// Smart fill off: a tap fills the whole panel, ignoring the line art.
-    var fillsWholePanel = false
+    var fillMode: FillMode = .smart
     private(set) var isFilling = false
     /// Canvases on screen, by layer id, so a fill can go through the canvas (and its undo).
     @ObservationIgnored private var liveCanvases: [UUID: WeakCanvas] = [:]
@@ -292,6 +291,8 @@ final class EditorSession {
 
     func clearActiveLayer() {
         guard let layer = activePanel?.layer(activeLayerKind) else { return }
+        // Fills are part of the Color layer.
+        if activeLayerKind == .color { clearFillsOfActivePanel() }
         drawings.set(PKDrawing(), for: layer.id)
         // Bump the panel so its canvases reload from the store.
         clearedLayerToken &+= 1
@@ -358,85 +359,107 @@ final class EditorSession {
         liveCanvases[canvas.layerID] = WeakCanvas(canvas: canvas)
     }
 
-    /// Fills the enclosed area around `point` (page coordinates) of the active
-    /// panel, on its Color layer, bounded by the Ink layer's lines (or the
-    /// Sketch layer's when there is no ink yet) and the panel edges. With
-    /// `fillsWholePanel` the lines are ignored and the whole panel is filled.
-    func smartFill(at point: CGPoint) {
+    /// Fill tool tap at `point` (page coordinates) on the active panel.
+    ///
+    /// - Smart: fills the enclosed area around the point, bounded by the Ink
+    ///   layer's lines (or the Sketch layer's when there is no ink yet) and the
+    ///   panel edges.
+    /// - Whole Panel: fills the entire panel, ignoring the lines.
+    /// - Remove: deletes the topmost fill under the point.
+    ///
+    /// Fills are solid vector shapes on the panel (see `PanelFill`), drawn
+    /// under its drawing layers, and undoable with the tool picker's undo.
+    func fill(at point: CGPoint) {
         guard !isFilling, let panel = activePanel, let frame = currentLayout.panelFrames[panel.id],
-              frame.contains(point), let target = panel.layer(.color) else { return }
-
-        // Rasterise the boundary lines at roughly screen resolution, so tiny
-        // areas drawn while zoomed in can be filled precisely.
-        let maxPixels: CGFloat = 6_000_000
-        let wholePanel = fillsWholePanel
-        // No lines to follow when filling the whole panel, so a coarse grid will do.
-        var scale = wholePanel ? 2 : min(max(2, settledZoom * 2), 8)
-        scale = min(scale, sqrt(maxPixels / max(frame.width * frame.height, 1)))
-        let ink = panel.layer(.ink).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
-        let sketch = panel.layer(.sketch).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
-        let boundary = wholePanel ? PKDrawing() : (ink.strokes.isEmpty ? sketch : ink)
-        guard let lines = Self.lineMask(boundary, frame: frame, scale: scale) else { return }
-
-        let seedX = Int((point.x - frame.minX) * scale), seedY = Int((point.y - frame.minY) * scale)
-        let gapRadius = wholePanel ? 0 : Int((fillGap.points * scale).rounded())
-        let origin = frame.origin
+              frame.contains(point) else { return }
         let pageID = selectedPageID
-        isFilling = true
+        let color = RGBAColor(fillColor)
 
-        Task.detached(priority: .userInitiated) {
-            let plan = SmartFill.region(lines: lines, seedX: seedX, seedY: seedY, gapRadius: gapRadius)
-                .map { FillStrokePlan.make(from: $0, origin: origin, scale: scale) }
-            await MainActor.run {
-                self.isFilling = false
-                guard let plan, !plan.paths.isEmpty, self.selectedPageID == pageID else { return }
-                self.addFill(plan, color: self.fillColor, layerID: target.id, pageID: pageID)
+        switch fillMode {
+        case .remove:
+            if let fill = PanelFillRenderer.fill(at: point, in: panel) {
+                removeFill(fill.id, panelID: panel.id, pageID: pageID)
             }
-        }
-    }
+        case .wholePanel:
+            insertFill(PanelFill(color: color, rings: FillOutline.rectangle(frame)),
+                       panelID: panel.id, pageID: pageID, at: nil)
+        case .smart:
+            // Rasterise the boundary lines at roughly screen resolution, so tiny
+            // areas drawn while zoomed in can be filled precisely.
+            let maxPixels: CGFloat = 6_000_000
+            var scale = min(max(2, settledZoom * 2), 8)
+            scale = min(scale, sqrt(maxPixels / max(frame.width * frame.height, 1)))
+            let ink = panel.layer(.ink).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
+            let sketch = panel.layer(.sketch).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
+            let boundary = ink.strokes.isEmpty ? sketch : ink
+            guard let lines = Self.lineMask(boundary, frame: frame, scale: scale) else { return }
 
-    private func addFill(_ plan: FillStrokePlan, color: UIColor, layerID: UUID, pageID: UUID) {
-        let ink = PKInk(.monoline, color: color)
-        let size = CGSize(width: plan.width, height: plan.width)
-        let strokes = plan.paths.map { points in
-            let controlPoints = points.enumerated().map { index, location in
-                PKStrokePoint(location: location, timeOffset: TimeInterval(index) * 0.001, size: size,
-                              opacity: 1, force: 1, azimuth: 0, altitude: .pi / 2)
-            }
-            return PKStroke(ink: ink, path: PKStrokePath(controlPoints: controlPoints, creationDate: Date()),
-                            transform: .identity, mask: nil)
-        }
-
-        // Make sure the fill is visible.
-        mutateCurrentPage(save: false) { page in
-            for p in page.panels.indices {
-                for l in page.panels[p].layers.indices where page.panels[p].layers[l].id == layerID {
-                    page.panels[p].layers[l].isVisible = true
+            let seedX = Int((point.x - frame.minX) * scale), seedY = Int((point.y - frame.minY) * scale)
+            let gapRadius = Int((fillGap.points * scale).rounded())
+            let origin = frame.origin
+            let panelID = panel.id
+            isFilling = true
+            Task.detached(priority: .userInitiated) {
+                let rings = SmartFill.region(lines: lines, seedX: seedX, seedY: seedY, gapRadius: gapRadius)
+                    .map { FillOutline.rings(of: $0, origin: origin, scale: scale) } ?? []
+                await MainActor.run {
+                    self.isFilling = false
+                    guard !rings.isEmpty else { return }
+                    self.insertFill(PanelFill(color: color, rings: rings), panelID: panelID, pageID: pageID, at: nil)
                 }
             }
         }
+    }
 
-        var drawing = drawings.drawing(for: layerID)
-        drawing.strokes.append(contentsOf: strokes)
-        if let canvas = liveCanvases[layerID]?.canvas, canvas.window != nil {
-            setDrawing(drawing, on: canvas, actionName: "Fill")
-        } else {
-            drawings.set(drawing, for: layerID)
-            clearedLayerToken &+= 1
-            drawingDidChange(pageID: pageID)
+    /// Removes every fill of the active panel.
+    func clearFillsOfActivePanel() {
+        guard let panel = activePanel else { return }
+        for fill in panel.fills.reversed() { removeFill(fill.id, panelID: panel.id, pageID: selectedPageID) }
+    }
+
+    private func insertFill(_ fill: PanelFill, panelID: UUID, pageID: UUID, at index: Int?) {
+        mutatePage(pageID) { page in
+            guard let p = page.panels.firstIndex(where: { $0.id == panelID }) else { return }
+            let i = min(index ?? page.panels[p].fills.count, page.panels[p].fills.count)
+            page.panels[p].fills.insert(fill, at: i)
+            // Fills belong to the Color layer: make sure it's showing.
+            for l in page.panels[p].layers.indices where page.panels[p].layers[l].kind == .color {
+                page.panels[p].layers[l].isVisible = true
+            }
+        }
+        registerUndo(fill.id, actionName: "Fill") { session in
+            session.removeFill(fill.id, panelID: panelID, pageID: pageID)
         }
     }
 
-    /// Replaces a canvas's drawing as one undoable step (shares the tool picker's undo/redo).
-    private func setDrawing(_ drawing: PKDrawing, on canvas: LayerCanvasView, actionName: String) {
-        let previous = DrawingBox(canvas.drawing)
-        canvas.drawing = drawing  // The canvas delegate saves it to the store.
-        canvas.undoManager?.registerUndo(withTarget: canvas) { [weak self] target in
-            MainActor.assumeIsolated {
-                self?.setDrawing(previous.drawing, on: target, actionName: actionName)
-            }
+    private func removeFill(_ id: UUID, panelID: UUID, pageID: UUID) {
+        var removed: (fill: PanelFill, index: Int)?
+        mutatePage(pageID) { page in
+            guard let p = page.panels.firstIndex(where: { $0.id == panelID }),
+                  let i = page.panels[p].fills.firstIndex(where: { $0.id == id }) else { return }
+            removed = (page.panels[p].fills.remove(at: i), i)
         }
-        canvas.undoManager?.setActionName(actionName)
+        guard let removed else { return }
+        registerUndo(id, actionName: "Remove Fill") { session in
+            session.insertFill(removed.fill, panelID: panelID, pageID: pageID, at: removed.index)
+        }
+    }
+
+    /// Registers with the window's undo manager, which the tool picker's undo/redo buttons use.
+    private func registerUndo(_ id: UUID, actionName: String, _ action: @escaping @MainActor (EditorSession) -> Void) {
+        guard let undoManager = liveCanvases.values.lazy.compactMap({ $0.canvas }).first(where: { $0.window != nil })?
+            .undoManager else { return }
+        let box = UndoActionBox(action)
+        undoManager.registerUndo(withTarget: self) { session in
+            MainActor.assumeIsolated { box.action(session) }
+        }
+        undoManager.setActionName(actionName)
+    }
+
+    private func mutatePage(_ pageID: UUID, _ body: (inout ComicPage) -> Void) {
+        guard let index = project.pages.firstIndex(where: { $0.id == pageID }) else { return }
+        body(&project.pages[index])
+        changed(page: pageID)
     }
 
     /// 1 where the drawing has visible ink, over `frame` at `scale` pixels per point.
@@ -548,7 +571,41 @@ private struct WeakCanvas {
     weak var canvas: LayerCanvasView?
 }
 
-private final class DrawingBox: @unchecked Sendable {
-    let drawing: PKDrawing
-    init(_ drawing: PKDrawing) { self.drawing = drawing }
+/// What a fill-tool tap does.
+enum FillMode: String, CaseIterable, Identifiable, Sendable {
+    case smart, wholePanel, remove
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .smart: "Smart"
+        case .wholePanel: "Whole Panel"
+        case .remove: "Remove"
+        }
+    }
+    var hint: String {
+        switch self {
+        case .smart: "Tap an area to fill it"
+        case .wholePanel: "Tap a panel to fill all of it"
+        case .remove: "Tap a fill to remove it"
+        }
+    }
+}
+
+extension RGBAColor {
+    /// Resolved in light mode (the page is always white paper), converted to sRGB.
+    init(_ color: UIColor) {
+        let resolved = color.resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 1
+        if !resolved.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            var white: CGFloat = 0
+            if resolved.getWhite(&white, alpha: &a) { r = white; g = white; b = white }
+        }
+        self.init(red: Double(min(max(r, 0), 1)), green: Double(min(max(g, 0), 1)),
+                  blue: Double(min(max(b, 0), 1)), alpha: Double(min(max(a, 0), 1)))
+    }
+}
+
+private final class UndoActionBox: @unchecked Sendable {
+    let action: @MainActor (EditorSession) -> Void
+    init(_ action: @escaping @MainActor (EditorSession) -> Void) { self.action = action }
 }

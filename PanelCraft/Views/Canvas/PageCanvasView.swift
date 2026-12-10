@@ -31,6 +31,20 @@ struct PageContentView: View {
             Color.white
                 .shadow(color: .black.opacity(0.25), radius: 8, y: 2)
 
+            // Paint-bucket fills, under every drawing layer, sharp at any zoom.
+            PageVectorView(viewport: session.viewport, content: PageVectorContent(
+                part: .fills,
+                page: page,
+                panelFrames: layout.panelFrames,
+                pageSize: project.pageSize,
+                borderWidth: project.borderWidth,
+                highlightedPanelID: nil,
+                dashedHighlight: false,
+                showsRemovedBorders: false,
+                editingBubbleID: nil
+            ))
+            .allowsHitTesting(false)
+
             // Drawing canvases, one clipped container per panel.
             ForEach(page.panels) { panel in
                 if let frame = layout.panelFrames[panel.id] {
@@ -76,7 +90,7 @@ struct PageContentView: View {
                     .position(x: frame.midX, y: frame.midY)
                     .gesture(
                         SpatialTapGesture(coordinateSpace: .named(PageSpace.name))
-                            .onEnded { session.smartFill(at: $0.location) }
+                            .onEnded { session.fill(at: $0.location) }
                     )
                     .accessibilityLabel("Fill area")
             }

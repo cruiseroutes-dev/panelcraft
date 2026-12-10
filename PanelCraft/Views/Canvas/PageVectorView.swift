@@ -27,6 +27,14 @@ struct PageVectorView: UIViewRepresentable {
 }
 
 struct PageVectorContent: Equatable {
+    enum Part: Equatable {
+        /// Paint-bucket fills, placed under the PencilKit canvases.
+        case fills
+        /// Borders, bubbles and editor guides, placed above the canvases.
+        case overlay
+    }
+
+    var part: Part = .overlay
     var page: ComicPage
     var panelFrames: [UUID: CGRect]
     var pageSize: CGSize
@@ -116,6 +124,14 @@ final class PageVectorRenderView: UIView {
         ctx.scaleBy(x: region.zoom, y: region.zoom)
         ctx.translateBy(x: -region.rect.minX, y: -region.rect.minY)
         let layout = PageLayout(panelFrames: content.panelFrames)
+
+        if content.part == .fills {
+            for panel in content.page.panels {
+                guard let frame = content.panelFrames[panel.id] else { continue }
+                PanelFillRenderer.draw(panel, frame: frame, in: ctx)
+            }
+            return
+        }
 
         PanelBorderGeometry.drawBorders(page: content.page, layout: layout, width: content.borderWidth, in: ctx)
 

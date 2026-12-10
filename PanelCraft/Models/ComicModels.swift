@@ -63,17 +63,51 @@ enum PanelEdge: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// An sRGB colour that can be saved in the project file.
+struct RGBAColor: Codable, Hashable, Sendable {
+    var red: Double
+    var green: Double
+    var blue: Double
+    var alpha: Double
+
+    var cgColor: CGColor {
+        CGColor(srgbRed: CGFloat(red), green: CGFloat(green), blue: CGFloat(blue), alpha: CGFloat(alpha))
+    }
+}
+
+/// A paint-bucket fill: a solid vector shape (filled with the even-odd rule,
+/// so holes such as eyes inside a face stay unfilled), in page coordinates.
+/// Fills belong to the panel's Color layer and are drawn underneath all of
+/// the panel's PencilKit layers.
+struct PanelFill: Codable, Hashable, Identifiable, Sendable {
+    var id: UUID = UUID()
+    var color: RGBAColor
+    /// Closed outlines (first point not repeated at the end).
+    var rings: [[CGPoint]]
+
+    var path: CGPath {
+        let path = CGMutablePath()
+        for ring in rings where ring.count >= 3 {
+            path.addLines(between: ring)
+            path.closeSubpath()
+        }
+        return path
+    }
+}
+
 struct ComicPanel: Codable, Hashable, Identifiable, Sendable {
     var id: UUID = UUID()
     var layers: [PanelLayer] = LayerKind.allCases.map(PanelLayer.init(kind:))
     /// Border lines the artist removed from this panel (e.g. for an open, borderless edge).
     var hiddenBorders: Set<PanelEdge> = []
+    /// Paint-bucket fills, bottom to top.
+    var fills: [PanelFill] = []
 
     func layer(_ kind: LayerKind) -> PanelLayer? { layers.first { $0.kind == kind } }
 
     var orderedLayers: [PanelLayer] { layers.sorted { $0.kind.zOrder < $1.kind.zOrder } }
 
-    private enum CodingKeys: String, CodingKey { case id, layers, hiddenBorders }
+    private enum CodingKeys: String, CodingKey { case id, layers, hiddenBorders, fills }
 }
 
 extension ComicPanel {
@@ -83,6 +117,7 @@ extension ComicPanel {
         id = try container.decode(UUID.self, forKey: .id)
         layers = try container.decode([PanelLayer].self, forKey: .layers)
         hiddenBorders = try container.decodeIfPresent(Set<PanelEdge>.self, forKey: .hiddenBorders) ?? []
+        fills = try container.decodeIfPresent([PanelFill].self, forKey: .fills) ?? []
     }
 }
 

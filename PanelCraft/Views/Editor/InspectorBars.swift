@@ -170,41 +170,42 @@ struct BubbleInspectorBar: View {
     }
 }
 
-/// Floating controls for the smart fill tool (Draw mode).
+/// Floating controls for the fill tool (Draw mode).
 struct FillInspectorBar: View {
     let session: EditorSession
 
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "drop.fill").foregroundStyle(Color(uiColor: session.fillColor))
-            Text(session.isFilling ? "Filling…"
-                 : session.fillsWholePanel ? "Tap a panel to fill all of it" : "Tap an area to fill it")
+            Text(session.isFilling ? "Filling…" : session.fillMode.hint)
                 .font(.callout)
                 .foregroundStyle(.secondary)
+                .fixedSize()
 
             Divider().frame(height: 24)
 
-            ColorPicker("Fill Colour", selection: Binding(
-                get: { Color(uiColor: session.fillColor) },
-                set: { session.fillColor = UIColor($0) }
-            ))
-            .fixedSize()
-
-            Picker("Fill Mode", selection: Binding(get: { session.fillsWholePanel },
-                                                   set: { session.fillsWholePanel = $0 })) {
-                Text("Smart").tag(false)
-                Text("Whole Panel").tag(true)
+            Picker("Fill Mode", selection: Binding(get: { session.fillMode }, set: { session.fillMode = $0 })) {
+                ForEach(FillMode.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
             .fixedSize()
-            .help("Smart fills the area you tap, inside your lines. Whole Panel ignores the lines and fills the entire panel.")
 
-            Picker("Gaps", selection: Binding(get: { session.fillGap }, set: { session.fillGap = $0 })) {
-                ForEach(FillGap.allCases) { Text($0.title).tag($0) }
+            switch session.fillMode {
+            case .smart:
+                colorPicker
+                Picker("Gaps", selection: Binding(get: { session.fillGap }, set: { session.fillGap = $0 })) {
+                    ForEach(FillGap.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.menu)
+                .fixedSize()
+                .help("Jump over small breaks in your line art so the colour doesn’t leak out.")
+            case .wholePanel:
+                colorPicker
+            case .remove:
+                Button("Remove All in Panel", systemImage: "trash", role: .destructive) {
+                    session.clearFillsOfActivePanel()
+                }
+                .disabled(session.activePanel?.fills.isEmpty ?? true)
             }
-            .pickerStyle(.menu)
-            .help("Jump over small breaks in your line art so the colour doesn’t leak out.")
-            .disabled(session.fillsWholePanel)
 
             Button("Done") { session.isFillMode = false }
                 .buttonStyle(.borderedProminent)
@@ -213,5 +214,13 @@ struct FillInspectorBar: View {
         .padding(.vertical, 10)
         .background(.regularMaterial, in: Capsule())
         .shadow(color: .black.opacity(0.15), radius: 10, y: 4)
+    }
+
+    private var colorPicker: some View {
+        ColorPicker("Fill Colour", selection: Binding(
+            get: { Color(uiColor: session.fillColor) },
+            set: { session.fillColor = UIColor($0) }
+        ))
+        .labelsHidden()
     }
 }

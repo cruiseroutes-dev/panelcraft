@@ -4,7 +4,7 @@ import UIKit
 
 /// High-resolution CoreGraphics renderer shared by thumbnails, PNG/JPEG and PDF.
 ///
-/// Draw order per page: white paper → each panel's visible layers clipped to
+/// Draw order per page: white paper → each panel's fills and visible layers clipped to
 /// the panel → crisp vector panel borders → vector speech bubbles + text.
 /// Pencil strokes are rasterised at `rasterScale` (e.g. 300/72 for 300 DPI);
 /// borders, bubbles and lettering stay vector in the PDF.
@@ -23,6 +23,8 @@ enum ComicRenderer {
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             for panel in page.panels {
                 guard let frame = layout.panelFrames[panel.id], frame.width > 0, frame.height > 0 else { continue }
+                // Fills (vector) sit under all of the panel's drawing layers.
+                PanelFillRenderer.draw(panel, frame: frame, in: ctx)
                 ctx.saveGState()
                 ctx.clip(to: frame)
                 for layer in panel.orderedLayers where layer.isVisible {

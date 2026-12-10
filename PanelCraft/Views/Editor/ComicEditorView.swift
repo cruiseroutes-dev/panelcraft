@@ -29,7 +29,7 @@ struct EditorContainerView: View {
                     if DemoContent.fillsOnOpen {
                         opened.isFillMode = true
                         opened.fillColor = .systemRed
-                        if let point = DemoContent.fillPoint(in: opened) { opened.smartFill(at: point) }
+                        if let point = DemoContent.fillPoint(in: opened) { opened.fill(at: point) }
                     }
                 }
                 #endif

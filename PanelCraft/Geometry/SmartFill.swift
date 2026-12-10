@@ -10,8 +10,8 @@ import Foundation
 /// 3. **Grow back** by the gap radius plus a little, up to and just under the
 ///    lines (but never across them), so no white halo is left between colour
 ///    and line art.
-/// 4. **Strokes**: the region is turned into a few zig-zag PencilKit strokes
-///    (`FillStrokePlan`) that cover it edge to edge.
+/// 4. **Outline**: the region is traced into vector outlines (`FillOutline`)
+///    and saved as a solid `PanelFill` shape.
 ///
 /// Pure value-type code: safe to run off the main thread.
 enum SmartFill {
@@ -124,87 +124,143 @@ enum SmartFill {
     }
 }
 
-/// A filled region as zig-zag stroke paths in page coordinates.
-struct FillStrokePlan: Sendable {
-    /// Each path is one stroke. Corner points are repeated three times so the
-    /// B-spline PencilKit draws through them passes exactly through each corner.
-    var paths: [[CGPoint]]
-    /// Stroke width, in points.
-    var width: CGFloat
-
+/// Turns a filled pixel region into vector outlines.
+enum FillOutline {
+    /// Closed outlines of `region` in page coordinates: the outer edge and the
+    /// edge of every hole. Fill them with the even-odd rule.
     /// - Parameters:
     ///   - origin: page position of the mask's top-left pixel corner.
     ///   - scale: mask pixels per point.
-    static func make(from region: SmartFill.Mask, origin: CGPoint, scale: CGFloat) -> FillStrokePlan {
+    static func rings(of region: SmartFill.Mask, origin: CGPoint, scale: CGFloat) -> [[CGPoint]] {
         let w = region.width, h = region.height
-        // Bands of rows, each covered by one horizontal pass; passes overlap.
-        let bandPixels = max(2, Int((scale * 0.75).rounded()))
-        let bandHeight = CGFloat(bandPixels) / scale
-        let strokeWidth = bandHeight * 1.6
-        let cap = strokeWidth / 2
-
-        struct Run { var x0: Int; var x1: Int }
-        struct Chain { var runs: [(run: Run, centerY: CGFloat)]; var last: Run; var band: Int }
-
-        var open: [Chain] = []
-        var finished: [Chain] = []
-        var band = 0
-        var y0 = 0
-        while y0 < h {
-            let y1 = min(h, y0 + bandPixels)
-            // Union of the band's rows, so thin horizontal details aren't skipped.
-            var row = [UInt8](repeating: 0, count: w)
-            for y in y0..<y1 {
-                let base = y * w
-                for x in 0..<w where region.bits[base + x] != 0 { row[x] = 1 }
-            }
-            var runs: [Run] = []
-            var x = 0
-            while x < w {
-                if row[x] != 0 {
-                    let start = x
-                    while x < w, row[x] != 0 { x += 1 }
-                    runs.append(Run(x0: start, x1: x - 1))
-                } else {
-                    x += 1
-                }
-            }
-            let centerY = origin.y + (CGFloat(y0) + CGFloat(y1 - y0) / 2) / scale
-            var claimed = Set<Int>()
-            var nextOpen: [Chain] = []
-            for run in runs {
-                if let index = open.indices.first(where: { !claimed.contains($0)
-                        && open[$0].band == band - 1
-                        && open[$0].last.x0 <= run.x1 && run.x0 <= open[$0].last.x1 }) {
-                    claimed.insert(index)
-                    var chain = open[index]
-                    chain.runs.append((run, centerY))
-                    chain.last = run
-                    chain.band = band
-                    nextOpen.append(chain)
-                } else {
-                    nextOpen.append(Chain(runs: [(run, centerY)], last: run, band: band))
-                }
-            }
-            for index in open.indices where !claimed.contains(index) { finished.append(open[index]) }
-            open = nextOpen
-            band += 1
-            y0 = y1
+        guard w > 0, h > 0 else { return [] }
+        let columns = w + 1  // corner grid is (w + 1) × (h + 1)
+        func inside(_ x: Int, _ y: Int) -> Bool {
+            x >= 0 && y >= 0 && x < w && y < h && region.bits[y * w + x] != 0
         }
-        finished.append(contentsOf: open)
 
-        let paths = finished.map { chain -> [CGPoint] in
-            var points: [CGPoint] = []
-            for (k, item) in chain.runs.enumerated() {
-                var left = origin.x + CGFloat(item.run.x0) / scale + cap
-                var right = origin.x + CGFloat(item.run.x1 + 1) / scale - cap
-                if right < left { left = (left + right) / 2; right = left }
-                let a = CGPoint(x: left, y: item.centerY), b = CGPoint(x: right, y: item.centerY)
-                let (first, second) = k.isMultiple(of: 2) ? (a, b) : (b, a)
-                points += [first, first, first, second, second, second]
-            }
-            return points
+        // Every pixel edge between inside and outside, oriented clockwise
+        // around the inside. Each corner then has as many edges in as out,
+        // so the edges link up into closed loops.
+        var outgoing: [Int: [Int]] = [:]
+        var starts: [Int] = []
+        func add(_ ax: Int, _ ay: Int, _ bx: Int, _ by: Int) {
+            let a = ay * columns + ax
+            if outgoing[a] == nil { starts.append(a) }
+            outgoing[a, default: []].append(by * columns + bx)
         }
-        return FillStrokePlan(paths: paths, width: strokeWidth)
+        for y in 0..<h {
+            for x in 0..<w where region.bits[y * w + x] != 0 {
+                if !inside(x, y - 1) { add(x, y, x + 1, y) }
+                if !inside(x + 1, y) { add(x + 1, y, x + 1, y + 1) }
+                if !inside(x, y + 1) { add(x + 1, y + 1, x, y + 1) }
+                if !inside(x - 1, y) { add(x, y + 1, x, y) }
+            }
+        }
+
+        var rings: [[CGPoint]] = []
+        let tolerance = 0.75 / scale  // smooths pixel stairs into straight or diagonal lines
+        for start in starts {
+            while let first = outgoing[start]?.popLast() {
+                var corners = [start, first]
+                var current = first
+                var guardCount = 0
+                while current != start, let next = outgoing[current]?.popLast() {
+                    corners.append(next)
+                    current = next
+                    guardCount += 1
+                    if guardCount > 50_000_000 { break }
+                }
+                let points = corners.map { corner -> CGPoint in
+                    CGPoint(x: origin.x + CGFloat(corner % columns) / scale,
+                            y: origin.y + CGFloat(corner / columns) / scale)
+                }
+                var ring = simplify(points, tolerance: tolerance)
+                if ring.count > 1, ring.first == ring.last { ring.removeLast() }
+                if ring.count >= 3 { rings.append(ring.map { Self.rounded($0) }) }
+            }
+        }
+        return rings
+    }
+
+    /// The whole panel as one rectangle.
+    static func rectangle(_ rect: CGRect) -> [[CGPoint]] {
+        [[CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+          CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)].map { Self.rounded($0) }]
+    }
+
+    /// Keeps saved files small: 1/100 pt is far below anything visible.
+    private static func rounded(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x * 100).rounded() / 100, y: (p.y * 100).rounded() / 100)
+    }
+
+    /// Douglas–Peucker line simplification (iterative).
+    private static func simplify(_ points: [CGPoint], tolerance: CGFloat) -> [CGPoint] {
+        guard points.count > 3 else { return points }
+        var keep = [Bool](repeating: false, count: points.count)
+        keep[0] = true
+        keep[points.count - 1] = true
+        // A closed loop starts and ends at the same point; split it at the
+        // farthest point so both halves have a real baseline.
+        var stack: [(Int, Int)] = []
+        if points.first == points.last {
+            let far = points.indices.max { distance(points[$0], points[0]) < distance(points[$1], points[0]) } ?? 0
+            keep[far] = true
+            stack = [(0, far), (far, points.count - 1)]
+        } else {
+            stack = [(0, points.count - 1)]
+        }
+        while let span = stack.popLast() {
+            let (a, b) = span
+            guard b > a + 1 else { continue }
+            var maxDistance: CGFloat = 0
+            var index = a
+            for i in (a + 1)..<b {
+                let d = distance(points[i], toSegment: points[a], points[b])
+                if d > maxDistance { maxDistance = d; index = i }
+            }
+            if maxDistance > tolerance {
+                keep[index] = true
+                stack.append((a, index))
+                stack.append((index, b))
+            }
+        }
+        return points.indices.filter { keep[$0] }.map { points[$0] }
+    }
+
+    private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+
+    private static func distance(_ p: CGPoint, toSegment a: CGPoint, _ b: CGPoint) -> CGFloat {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let lengthSquared = dx * dx + dy * dy
+        guard lengthSquared > 0 else { return distance(p, a) }
+        let t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lengthSquared))
+        return distance(p, CGPoint(x: a.x + t * dx, y: a.y + t * dy))
+    }
+}
+
+/// Draws panel fills; shared by the editor and every exporter.
+enum PanelFillRenderer {
+    /// Draws one panel's fills, clipped to the panel, at the Color layer's opacity.
+    static func draw(_ panel: ComicPanel, frame: CGRect, in ctx: CGContext) {
+        guard !panel.fills.isEmpty else { return }
+        let colorLayer = panel.layer(.color)
+        guard colorLayer?.isVisible ?? true else { return }
+        ctx.saveGState()
+        ctx.clip(to: frame)
+        ctx.setAlpha(CGFloat(colorLayer?.opacity ?? 1))
+        ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+        for fill in panel.fills {
+            ctx.addPath(fill.path)
+            ctx.setFillColor(fill.color.cgColor)
+            ctx.fillPath(using: .evenOdd)
+        }
+        ctx.endTransparencyLayer()
+        ctx.restoreGState()
+    }
+
+    /// The topmost fill of `panel` covering `point`, if any.
+    static func fill(at point: CGPoint, in panel: ComicPanel) -> PanelFill? {
+        panel.fills.last { $0.path.contains(point, using: .evenOdd) }
     }
 }
