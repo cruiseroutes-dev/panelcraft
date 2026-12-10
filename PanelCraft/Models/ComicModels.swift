@@ -176,12 +176,25 @@ struct ComicPage: Codable, Hashable, Identifiable, Sendable {
     var layout: LayoutNode
     var panels: [ComicPanel]
     var bubbles: [SpeechBubble] = []
+    /// A cover: its panels use the whole page (no margin), and it is listed
+    /// as "Cover" instead of getting a page number.
+    var isCover: Bool = false
 
     init(template: LayoutTemplate) {
         let made = template.make()
         layout = made.root
         panels = made.panelIDs.map { ComicPanel(id: $0) }
     }
+
+    /// A blank cover: one borderless panel covering the entire page, to draw on edge to edge.
+    static func cover() -> ComicPage {
+        var page = ComicPage(template: .blank)
+        page.isCover = true
+        for index in page.panels.indices { page.panels[index].hiddenBorders = Set(PanelEdge.allCases) }
+        return page
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, layout, panels, bubbles, isCover }
 
     func panel(_ id: UUID?) -> ComicPanel? {
         guard let id else { return nil }
@@ -195,6 +208,18 @@ struct ComicPage: Codable, Hashable, Identifiable, Sendable {
     }
 
     var allLayerIDs: [UUID] { panels.flatMap { $0.layers.map(\.id) } }
+}
+
+extension ComicPage {
+    /// Projects saved before covers existed have no `isCover` key.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        layout = try container.decode(LayoutNode.self, forKey: .layout)
+        panels = try container.decode([ComicPanel].self, forKey: .panels)
+        bubbles = try container.decodeIfPresent([SpeechBubble].self, forKey: .bubbles) ?? []
+        isCover = try container.decodeIfPresent(Bool.self, forKey: .isCover) ?? false
+    }
 }
 
 struct ComicProject: Codable, Hashable, Identifiable, Sendable {
@@ -215,19 +240,32 @@ struct ComicProject: Codable, Hashable, Identifiable, Sendable {
     var modifiedAt: Date = Date()
     var pages: [ComicPage]
 
-    init(title: String, preset: PagePreset, firstPageTemplate: LayoutTemplate = .classicSix, pageCount: Int = 1) {
+    /// `includesCover` puts a blank cover page in front of the `pageCount` pages.
+    init(title: String, preset: PagePreset, firstPageTemplate: LayoutTemplate = .classicSix, pageCount: Int = 1,
+         includesCover: Bool = false) {
         self.title = title
         self.preset = preset
         self.pageSize = preset.pointSize
         self.margin = preset.defaultMargin
-        self.pages = (0..<max(1, pageCount)).map { _ in ComicPage(template: firstPageTemplate) }
+        self.pages = (includesCover ? [ComicPage.cover()] : [])
+            + (0..<max(1, pageCount)).map { _ in ComicPage(template: firstPageTemplate) }
     }
 
     var pageBounds: CGRect { CGRect(origin: .zero, size: pageSize) }
     var contentRect: CGRect { pageBounds.insetBy(dx: margin, dy: margin) }
 
     func layout(for page: ComicPage) -> PageLayout {
-        PanelLayoutEngine.compute(root: page.layout, contentRect: contentRect, gutter: gutterWidth)
+        PanelLayoutEngine.compute(root: page.layout, contentRect: page.isCover ? pageBounds : contentRect,
+                                  gutter: gutterWidth)
+    }
+
+    var hasCover: Bool { pages.contains(where: \.isCover) }
+
+    /// "Cover", or the page's number counting from the first non-cover page.
+    func label(for page: ComicPage) -> String {
+        if page.isCover { return "Cover" }
+        let number = pages.prefix { $0.id != page.id }.filter { !$0.isCover }.count + 1
+        return "\(number)"
     }
 
     var allLayerIDs: Set<UUID> { Set(pages.flatMap(\.allLayerIDs)) }

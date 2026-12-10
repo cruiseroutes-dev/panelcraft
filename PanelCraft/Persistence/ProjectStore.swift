@@ -15,10 +15,12 @@ final class ProjectStore {
     }
 
     @discardableResult
-    func create(title: String, preset: PagePreset, template: LayoutTemplate, pageCount: Int) -> UUID? {
+    func create(title: String, preset: PagePreset, template: LayoutTemplate, pageCount: Int,
+                includesCover: Bool = false) -> UUID? {
         let name = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let project = ComicProject(title: name.isEmpty ? "Untitled Comic" : name,
-                                   preset: preset, firstPageTemplate: template, pageCount: pageCount)
+                                   preset: preset, firstPageTemplate: template, pageCount: pageCount,
+                                   includesCover: includesCover)
         do {
             try ProjectArchive.save(project, changedDrawings: [:], thumbnailPNG: nil)
             refresh()

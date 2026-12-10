@@ -124,6 +124,7 @@ struct NewProjectSheet: View {
     @State private var preset: PagePreset = .usComic
     @State private var template: LayoutTemplate = .classicSix
     @State private var pageCount = 1
+    @State private var includesCover = false
 
     var body: some View {
         NavigationStack {
@@ -144,11 +145,17 @@ struct NewProjectSheet: View {
                     .pickerStyle(.inline)
                     .labelsHidden()
                 }
+                Section {
+                    Toggle("Add a Cover Page", isOn: $includesCover)
+                } footer: {
+                    Text("Optional. Adds a completely blank page at the front, with no panels, borders or margins, to draw your cover on.")
+                }
                 Section("Starting Layout") {
                     Picker("Template", selection: $template) {
                         ForEach(LayoutTemplate.allCases) { Label($0.displayName, systemImage: $0.systemImage).tag($0) }
                     }
-                    Stepper("Pages: \(pageCount)", value: $pageCount, in: 1...64)
+                    Stepper(includesCover ? "Pages: \(pageCount) + cover" : "Pages: \(pageCount)",
+                            value: $pageCount, in: 1...64)
                 }
             }
             .navigationTitle("New Comic")
@@ -157,7 +164,8 @@ struct NewProjectSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        if let id = store.create(title: title, preset: preset, template: template, pageCount: pageCount) {
+                        if let id = store.create(title: title, preset: preset, template: template, pageCount: pageCount,
+                                                  includesCover: includesCover) {
                             dismiss()
                             onCreate(id)
                         }

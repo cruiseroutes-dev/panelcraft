@@ -21,6 +21,10 @@ struct PageNavigatorSidebar: View {
                             session.addPage(template: template, after: session.selectedPageID)
                         }
                     }
+                    if !session.project.hasCover {
+                        Divider()
+                        Button("Add Cover Page", systemImage: "book.closed") { session.addCover() }
+                    }
                 } label: {
                     Image(systemName: "plus.circle.fill").font(.title3)
                 }
@@ -31,7 +35,7 @@ struct PageNavigatorSidebar: View {
 
             List {
                 ForEach(Array(session.project.pages.enumerated()), id: \.element.id) { index, page in
-                    PageThumbnailRow(session: session, page: page, number: index + 1,
+                    PageThumbnailRow(session: session, page: page, label: session.project.label(for: page),
                                      isSelected: page.id == session.selectedPageID)
                         .contentShape(Rectangle())
                         .onTapGesture { session.selectPage(page.id) }
@@ -74,7 +78,8 @@ struct PageNavigatorSidebar: View {
 private struct PageThumbnailRow: View {
     let session: EditorSession
     let page: ComicPage
-    let number: Int
+    /// Page number, or "Cover".
+    let label: String
     let isSelected: Bool
     @State private var image: UIImage?
 
@@ -103,7 +108,7 @@ private struct PageThumbnailRow: View {
             )
             .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
 
-            Text("\(number)")
+            Text(label)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(isSelected ? Color.accentColor : .secondary)
         }
@@ -117,7 +122,7 @@ private struct PageThumbnailRow: View {
                                             drawings: session.drawings, maxDimension: 320)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Page \(number)")
+        .accessibilityLabel(label == "Cover" ? "Cover" : "Page \(label)")
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 }

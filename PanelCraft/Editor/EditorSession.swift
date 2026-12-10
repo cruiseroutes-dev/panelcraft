@@ -126,6 +126,15 @@ final class EditorSession {
         selectPage(page.id)
     }
 
+    /// Inserts a blank cover page at the front (if the comic doesn't have one).
+    func addCover() {
+        guard !project.hasCover else { return }
+        let cover = ComicPage.cover()
+        project.pages.insert(cover, at: 0)
+        changed()
+        selectPage(cover.id)
+    }
+
     func duplicatePage(_ pageID: UUID) {
         guard let index = project.pages.firstIndex(where: { $0.id == pageID }) else { return }
         let source = project.pages[index]
@@ -192,6 +201,8 @@ final class EditorSession {
         }
         page.layout = made.root.remappingPanels(map)
         page.panels = panels
+        // A layout with panels gets the normal margins, even on the cover.
+        page.isCover = false
         project.pages[index] = page
         activePanelID = page.orderedPanels.first?.id
         changed(page: page.id)
