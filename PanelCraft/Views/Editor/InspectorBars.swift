@@ -177,7 +177,8 @@ struct FillInspectorBar: View {
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: "drop.fill").foregroundStyle(Color(uiColor: session.fillColor))
-            Text(session.isFilling ? "Filling…" : "Tap an area to fill it")
+            Text(session.isFilling ? "Filling…"
+                 : session.fillsWholePanel ? "Tap a panel to fill all of it" : "Tap an area to fill it")
                 .font(.callout)
                 .foregroundStyle(.secondary)
 
@@ -189,11 +190,21 @@ struct FillInspectorBar: View {
             ))
             .fixedSize()
 
+            Picker("Fill Mode", selection: Binding(get: { session.fillsWholePanel },
+                                                   set: { session.fillsWholePanel = $0 })) {
+                Text("Smart").tag(false)
+                Text("Whole Panel").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .fixedSize()
+            .help("Smart fills the area you tap, inside your lines. Whole Panel ignores the lines and fills the entire panel.")
+
             Picker("Gaps", selection: Binding(get: { session.fillGap }, set: { session.fillGap = $0 })) {
                 ForEach(FillGap.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.menu)
             .help("Jump over small breaks in your line art so the colour doesn’t leak out.")
+            .disabled(session.fillsWholePanel)
 
             Button("Done") { session.isFillMode = false }
                 .buttonStyle(.borderedProminent)

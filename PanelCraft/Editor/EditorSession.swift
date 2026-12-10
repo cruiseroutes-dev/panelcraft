@@ -60,6 +60,8 @@ final class EditorSession {
     }
     var fillColor: UIColor = .systemYellow
     var fillGap: FillGap = .small
+    /// Smart fill off: a tap fills the whole panel, ignoring the line art.
+    var fillsWholePanel = false
     private(set) var isFilling = false
     /// Canvases on screen, by layer id, so a fill can go through the canvas (and its undo).
     @ObservationIgnored private var liveCanvases: [UUID: WeakCanvas] = [:]
@@ -358,7 +360,8 @@ final class EditorSession {
 
     /// Fills the enclosed area around `point` (page coordinates) of the active
     /// panel, on its Color layer, bounded by the Ink layer's lines (or the
-    /// Sketch layer's when there is no ink yet) and the panel edges.
+    /// Sketch layer's when there is no ink yet) and the panel edges. With
+    /// `fillsWholePanel` the lines are ignored and the whole panel is filled.
     func smartFill(at point: CGPoint) {
         guard !isFilling, let panel = activePanel, let frame = currentLayout.panelFrames[panel.id],
               frame.contains(point), let target = panel.layer(.color) else { return }
@@ -366,15 +369,17 @@ final class EditorSession {
         // Rasterise the boundary lines at roughly screen resolution, so tiny
         // areas drawn while zoomed in can be filled precisely.
         let maxPixels: CGFloat = 6_000_000
-        var scale = min(max(2, settledZoom * 2), 8)
+        let wholePanel = fillsWholePanel
+        // No lines to follow when filling the whole panel, so a coarse grid will do.
+        var scale = wholePanel ? 2 : min(max(2, settledZoom * 2), 8)
         scale = min(scale, sqrt(maxPixels / max(frame.width * frame.height, 1)))
         let ink = panel.layer(.ink).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
         let sketch = panel.layer(.sketch).map { drawings.drawing(for: $0.id) } ?? PKDrawing()
-        let boundary = ink.strokes.isEmpty ? sketch : ink
+        let boundary = wholePanel ? PKDrawing() : (ink.strokes.isEmpty ? sketch : ink)
         guard let lines = Self.lineMask(boundary, frame: frame, scale: scale) else { return }
 
         let seedX = Int((point.x - frame.minX) * scale), seedY = Int((point.y - frame.minY) * scale)
-        let gapRadius = Int((fillGap.points * scale).rounded())
+        let gapRadius = wholePanel ? 0 : Int((fillGap.points * scale).rounded())
         let origin = frame.origin
         let pageID = selectedPageID
         isFilling = true
