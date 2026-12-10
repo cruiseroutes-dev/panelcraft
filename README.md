@@ -42,3 +42,7 @@ Paths in the table below are relative to `PanelCraft/`.
 - **Bubbles mode**: tap empty space to place a bubble (Speech, Thought, Shout or Caption). Double-tap a bubble to edit its text. Drag the body to move it, a corner to resize it, and the orange dot to aim the tail.
 - **Cover page**: when creating a comic, turn on **Add a Cover Page** to get a completely blank page in front: one edge-to-edge panel with no border lines or margins. It is listed as **Cover**, and the pages after it are numbered from 1. To add a cover to an existing comic, use **Add Cover Page** in the sidebar's **+** menu.
 - **Pages sidebar**: add pages from a template; duplicate, insert or delete from the context menu; tap **Reorder** to drag pages into a new order.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
