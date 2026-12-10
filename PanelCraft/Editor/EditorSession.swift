@@ -79,11 +79,12 @@ final class EditorSession {
         // Finger drawing is allowed when no Pencil has ever been paired.
         self.pencilOnly = UIPencilInteraction.prefersPencilOnlyDrawing
         // The page is always white paper (canvases and exports render in light
-        // mode). By default the tool picker swaps its colours in Dark Mode, so
-        // the swatch that looks white actually draws black, and vice versa.
-        // Show the true colours instead; the picker itself still follows the
-        // system appearance.
+        // mode). In Dark Mode the tool picker swaps its colours, so the swatch
+        // that looks white actually draws black, and vice versa. The newer
+        // tool picker ignores `colorUserInterfaceStyle` alone, so the whole
+        // picker is shown in its light appearance, matching the page.
         toolPicker.colorUserInterfaceStyle = .light
+        toolPicker.overrideUserInterfaceStyle = .light
         viewport.onSettledZoomChange = { [weak self] zoom in
             guard let self else { return }
             // Deferred: this fires from inside the scroll view's layout pass.
