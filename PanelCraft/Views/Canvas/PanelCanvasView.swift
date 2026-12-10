@@ -98,6 +98,13 @@ final class PanelCanvasContainerView: UIView, CanvasViewportObserver {
 
     func canvas(for layerID: UUID) -> LayerCanvasView? { canvases[layerID] }
 
+    /// Only touches inside the panel's outline count: tilted panels' bounding
+    /// boxes overlap their neighbours.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        return clipPath.contains(point)
+    }
+
     func addCanvas(_ canvas: LayerCanvasView) {
         canvases[canvas.layerID] = canvas
         addSubview(canvas)
@@ -140,6 +147,8 @@ struct PanelCanvasView: UIViewRepresentable {
     let pageID: UUID
     let panel: ComicPanel
     let panelFrame: CGRect
+    /// The panel's outline (page coordinates); the canvases are clipped to it.
+    let panelShape: PanelShape
     let pageSize: CGSize
     /// This panel is the selected drawing target.
     let isActive: Bool
@@ -160,7 +169,7 @@ struct PanelCanvasView: UIViewRepresentable {
     func updateUIView(_ container: PanelCanvasContainerView, context: Context) {
         let coordinator = context.coordinator
         coordinator.pageID = pageID
-        container.clipPath = UIBezierPath(rect: CGRect(origin: .zero, size: panelFrame.size))
+        container.clipPath = UIBezierPath(cgPath: panelShape.offsetBy(dx: -panelFrame.minX, dy: -panelFrame.minY).path)
         container.panelFrame = panelFrame
         container.pageSize = pageSize
         container.viewport = session.viewport

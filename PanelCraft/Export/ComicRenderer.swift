@@ -22,11 +22,13 @@ enum ComicRenderer {
         // PencilKit adapts ink colours to dark mode; always render as light paper.
         UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
             for panel in page.panels {
-                guard let frame = layout.panelFrames[panel.id], frame.width > 0, frame.height > 0 else { continue }
+                guard let frame = layout.panelFrames[panel.id], frame.width > 0, frame.height > 0,
+                      let shape = layout.shape(of: panel.id) else { continue }
                 // Fills (vector) sit under all of the panel's drawing layers.
-                PanelFillRenderer.draw(panel, frame: frame, in: ctx)
+                PanelFillRenderer.draw(panel, shape: shape, in: ctx)
                 ctx.saveGState()
-                ctx.clip(to: frame)
+                ctx.addPath(shape.path)
+                ctx.clip()
                 for layer in panel.orderedLayers where layer.isVisible {
                     guard let drawing = drawings.drawings[layer.id], !drawing.strokes.isEmpty else { continue }
                     let image = drawing.image(from: frame, scale: rasterScale)

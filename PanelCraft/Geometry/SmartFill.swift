@@ -47,6 +47,19 @@ enum SmartFill {
         }
     }
 
+    /// Marks every pixel whose centre lies outside `shape` as a wall.
+    static func addWalls(outside shape: PanelShape, to mask: inout Mask, origin: CGPoint, scale: CGFloat) {
+        guard !shape.isRectangle else { return }  // the mask already is the panel
+        let w = mask.width, h = mask.height
+        for y in 0..<h {
+            let py = origin.y + (CGFloat(y) + 0.5) / scale
+            for x in 0..<w where mask.bits[y * w + x] == 0 {
+                let p = CGPoint(x: origin.x + (CGFloat(x) + 0.5) / scale, y: py)
+                if !shape.contains(p) { mask.bits[y * w + x] = 1 }
+            }
+        }
+    }
+
     // MARK: Steps
 
     private static func flood(width w: Int, height h: Int, seed: Int, blocked: (Int) -> Bool) -> Mask {
@@ -183,12 +196,6 @@ enum FillOutline {
         return rings
     }
 
-    /// The whole panel as one rectangle.
-    static func rectangle(_ rect: CGRect) -> [[CGPoint]] {
-        [[CGPoint(x: rect.minX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
-          CGPoint(x: rect.maxX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)].map { Self.rounded($0) }]
-    }
-
     /// Keeps saved files small: 1/100 pt is far below anything visible.
     private static func rounded(_ p: CGPoint) -> CGPoint {
         CGPoint(x: (p.x * 100).rounded() / 100, y: (p.y * 100).rounded() / 100)
@@ -242,12 +249,13 @@ enum FillOutline {
 /// Draws panel fills; shared by the editor and every exporter.
 enum PanelFillRenderer {
     /// Draws one panel's fills, clipped to the panel, at the Color layer's opacity.
-    static func draw(_ panel: ComicPanel, frame: CGRect, in ctx: CGContext) {
+    static func draw(_ panel: ComicPanel, shape: PanelShape, in ctx: CGContext) {
         guard !panel.fills.isEmpty else { return }
         let colorLayer = panel.layer(.color)
         guard colorLayer?.isVisible ?? true else { return }
         ctx.saveGState()
-        ctx.clip(to: frame)
+        ctx.addPath(shape.path)
+        ctx.clip()
         ctx.setAlpha(CGFloat(colorLayer?.opacity ?? 1))
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         for fill in panel.fills {

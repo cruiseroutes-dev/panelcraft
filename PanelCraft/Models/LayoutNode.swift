@@ -24,6 +24,44 @@ struct LayoutNode: Codable, Hashable, Identifiable, Sendable {
     var axis: Axis = .rows
     var fractions: [Double] = []
     var children: [LayoutNode] = []
+    /// Tilt of each gutter (between child `i` and `i + 1`), in points: how far
+    /// the gutter's far end is shifted relative to its near end. For a vertical
+    /// gutter, the top moves right by half of it and the bottom left by half;
+    /// for a horizontal gutter, the left end moves up and the right end down.
+    /// 0 = straight. May be shorter than the gutter count (missing = 0).
+    var slants: [Double] = []
+
+    func slant(at index: Int) -> Double { slants.indices.contains(index) ? slants[index] : 0 }
+
+    /// Pads `slants` so it has an entry for every gutter.
+    private mutating func padSlants() {
+        let count = max(children.count - 1, 0)
+        if slants.count < count { slants += Array(repeating: 0, count: count - slants.count) }
+        if slants.count > count { slants.removeLast(slants.count - count) }
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, panelID, axis, fractions, children, slants }
+
+    init(id: UUID = UUID(), panelID: UUID? = nil, axis: Axis = .rows, fractions: [Double] = [],
+         children: [LayoutNode] = [], slants: [Double] = []) {
+        self.id = id
+        self.panelID = panelID
+        self.axis = axis
+        self.fractions = fractions
+        self.children = children
+        self.slants = slants
+    }
+
+    /// Layouts saved before slanted gutters existed have no `slants` key.
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        panelID = try c.decodeIfPresent(UUID.self, forKey: .panelID)
+        axis = try c.decodeIfPresent(Axis.self, forKey: .axis) ?? .rows
+        fractions = try c.decodeIfPresent([Double].self, forKey: .fractions) ?? []
+        children = try c.decodeIfPresent([LayoutNode].self, forKey: .children) ?? []
+        slants = try c.decodeIfPresent([Double].self, forKey: .slants) ?? []
+    }
 
     var isLeaf: Bool { panelID != nil }
 
@@ -31,11 +69,13 @@ struct LayoutNode: Codable, Hashable, Identifiable, Sendable {
         LayoutNode(panelID: panelID)
     }
 
-    static func split(_ axis: Axis, _ children: [LayoutNode], fractions: [Double]? = nil) -> LayoutNode {
+    static func split(_ axis: Axis, _ children: [LayoutNode], fractions: [Double]? = nil,
+                      slants: [Double] = []) -> LayoutNode {
         precondition(!children.isEmpty)
         if children.count == 1 { return children[0] }
         let f = fractions ?? Array(repeating: 1.0 / Double(children.count), count: children.count)
-        return LayoutNode(panelID: nil, axis: axis, fractions: LayoutNode.normalized(f), children: children)
+        return LayoutNode(panelID: nil, axis: axis, fractions: LayoutNode.normalized(f), children: children,
+                          slants: slants)
     }
 
     /// Panel ids in reading order (left→right, top→bottom).
@@ -95,9 +135,12 @@ struct LayoutNode: Codable, Hashable, Identifiable, Sendable {
         if let index = children.firstIndex(where: { $0.panelID == target }) {
             if axis == splitAxis {
                 let half = fractions[index] / 2
+                padSlants()
                 fractions[index] = half
                 fractions.insert(half, at: index + 1)
                 children.insert(.leaf(newPanelID), at: index + 1)
+                // New straight gutter between the halves.
+                slants.insert(0, at: index)
             } else {
                 children[index] = .split(splitAxis, [.leaf(target), .leaf(newPanelID)])
             }
@@ -116,6 +159,9 @@ struct LayoutNode: Codable, Hashable, Identifiable, Sendable {
         guard !isLeaf else { return false }
         if let index = children.firstIndex(where: { $0.panelID == target }) {
             let freed = fractions[index]
+            padSlants()
+            // The gutter between this panel and the neighbour that grows goes away.
+            if !slants.isEmpty { slants.remove(at: index > 0 ? index - 1 : 0) }
             children.remove(at: index)
             fractions.remove(at: index)
             let neighbour = index > 0 ? index - 1 : 0
@@ -137,6 +183,10 @@ struct LayoutNode: Codable, Hashable, Identifiable, Sendable {
         let child = children[index]
         guard !child.isLeaf, child.axis == axis else { return }
         let scale = fractions[index]
+        padSlants()
+        var inner = child
+        inner.padSlants()
+        slants.insert(contentsOf: inner.slants, at: index)
         children.replaceSubrange(index...index, with: child.children)
         fractions.replaceSubrange(index...index, with: child.fractions.map { $0 * scale })
         fractions = LayoutNode.normalized(fractions)
@@ -149,15 +199,34 @@ struct PanelDivider: Identifiable, Hashable, Sendable {
     let nodeID: UUID
     let index: Int
     let axis: LayoutNode.Axis
-    /// The gutter itself, in page coordinates.
+    /// The gutter as if it were straight, in page coordinates.
     let gutterRect: CGRect
+    /// The gutter as drawn (tilted when `slant` isn't 0).
+    let gutterShape: PanelShape
+    /// Ends of the gutter's centre line: top → bottom for a vertical gutter,
+    /// left → right for a horizontal one.
+    let start: CGPoint
+    let end: CGPoint
+    /// Tilt in effect (the stored one, limited to ±`maxSlant`).
+    let slant: CGFloat
+    /// Largest tilt that keeps both neighbouring panels a sensible size.
+    let maxSlant: CGFloat
     /// Container length minus gutters: the space the fractions divide.
     let availableLength: CGFloat
+
+    var center: CGPoint { CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2) }
 }
 
 struct PageLayout: Sendable {
+    /// Bounding box of each panel's shape.
     var panelFrames: [UUID: CGRect] = [:]
+    /// Each panel's outline (rectangular unless a gutter is tilted).
+    var panelShapes: [UUID: PanelShape] = [:]
     var dividers: [PanelDivider] = []
+
+    func shape(of panelID: UUID) -> PanelShape? {
+        panelShapes[panelID] ?? panelFrames[panelID].map { PanelShape(rect: $0) }
+    }
 }
 
 enum PanelLayoutEngine {
@@ -166,13 +235,18 @@ enum PanelLayoutEngine {
 
     static func compute(root: LayoutNode, contentRect: CGRect, gutter: CGFloat) -> PageLayout {
         var result = PageLayout()
-        visit(root, rect: contentRect, gutter: max(0, gutter), into: &result)
+        visit(root, rect: contentRect, shape: PanelShape(rect: contentRect), gutter: max(0, gutter), into: &result)
         return result
     }
 
-    private static func visit(_ node: LayoutNode, rect: CGRect, gutter: CGFloat, into result: inout PageLayout) {
+    /// `rect` is the node's straight-gutter rectangle (the fractions divide
+    /// it); `shape` is its actual outline once tilted gutters above it cut it.
+    private static func visit(_ node: LayoutNode, rect: CGRect, shape: PanelShape, gutter: CGFloat,
+                              into result: inout PageLayout) {
         if let panelID = node.panelID {
-            result.panelFrames[panelID] = rect.integralIfNeeded
+            let rounded = PanelShape(points: shape.points.map(quarter)).cleaned()
+            result.panelShapes[panelID] = rounded
+            result.panelFrames[panelID] = rounded.isEmpty ? rect.integralIfNeeded : rounded.bounds
             return
         }
         let count = node.children.count
@@ -182,28 +256,100 @@ enum PanelLayoutEngine {
             : Array(repeating: 1, count: count))
         let length = node.axis == .columns ? rect.width : rect.height
         let available = max(0, length - gutter * CGFloat(count - 1))
-        var cursor = node.axis == .columns ? rect.minX : rect.minY
+        let sizes = fractions.map { available * CGFloat($0) }
+        let half = gutter / 2
 
-        for (index, child) in node.children.enumerated() {
-            let size = available * CGFloat(fractions[index])
-            let childRect: CGRect
+        // Each gutter's two boundary lines (as "inside of" lines for clipping).
+        var beforeCuts: [(CGPoint, CGPoint)] = []  // keeps child i (left / top)
+        var afterCuts: [(CGPoint, CGPoint)] = []   // keeps child i + 1 (right / bottom)
+        var cursor = node.axis == .columns ? rect.minX : rect.minY
+        for index in 0..<(count - 1) {
+            cursor += sizes[index]
+            let centre = cursor + half
+            let maxSlant = 0.9 * min(sizes[index], sizes[index + 1])
+            let slant = min(max(CGFloat(node.slant(at: index)), -maxSlant), maxSlant)
+            // Centre line A → B, and n = the unit normal on its inner side
+            // (left for a vertical gutter, down for a horizontal one).
+            let a: CGPoint, b: CGPoint
             switch node.axis {
-            case .columns: childRect = CGRect(x: cursor, y: rect.minY, width: size, height: rect.height)
-            case .rows: childRect = CGRect(x: rect.minX, y: cursor, width: rect.width, height: size)
+            case .columns:
+                a = CGPoint(x: centre + slant / 2, y: rect.minY)
+                b = CGPoint(x: centre - slant / 2, y: rect.maxY)
+            case .rows:
+                a = CGPoint(x: rect.minX, y: centre - slant / 2)
+                b = CGPoint(x: rect.maxX, y: centre + slant / 2)
             }
-            visit(child, rect: childRect, gutter: gutter, into: &result)
-            cursor += size
-            if index < count - 1 {
-                let gutterRect: CGRect = switch node.axis {
-                case .columns: CGRect(x: cursor, y: rect.minY, width: gutter, height: rect.height)
-                case .rows: CGRect(x: rect.minX, y: cursor, width: rect.width, height: gutter)
-                }
-                result.dividers.append(PanelDivider(
-                    nodeID: node.id, index: index, axis: node.axis,
-                    gutterRect: gutterRect, availableLength: available))
-                cursor += gutter
+            let d = b - a
+            let len = max(hypot(d.x, d.y), 0.0001)
+            let n = CGPoint(x: -d.y / len * half, y: d.x / len * half)
+            let plus = (a + n, b + n), minus = (b - n, a - n)
+            switch node.axis {
+            case .columns:  // n points left
+                beforeCuts.append(plus)
+                afterCuts.append(minus)
+            case .rows:     // n points down
+                beforeCuts.append(minus)
+                afterCuts.append(plus)
+            }
+
+            let gutterRect: CGRect = switch node.axis {
+            case .columns: CGRect(x: cursor, y: rect.minY, width: gutter, height: rect.height)
+            case .rows: CGRect(x: rect.minX, y: cursor, width: rect.width, height: gutter)
+            }
+            // The gutter strip, and its centre line, within this container.
+            var strip = shape
+            if node.axis == .columns {
+                strip = strip.clipped(insideOf: minus.1, minus.0).clipped(insideOf: plus.1, plus.0)
+            } else {
+                strip = strip.clipped(insideOf: plus.1, plus.0).clipped(insideOf: minus.1, minus.0)
+            }
+            let ends = clip(segment: (a, b), to: shape) ?? (a, b)
+            result.dividers.append(PanelDivider(
+                nodeID: node.id, index: index, axis: node.axis,
+                gutterRect: gutterRect, gutterShape: strip,
+                start: ends.0, end: ends.1, slant: slant, maxSlant: maxSlant,
+                availableLength: available))
+            cursor += gutter
+        }
+
+        cursor = node.axis == .columns ? rect.minX : rect.minY
+        for (index, child) in node.children.enumerated() {
+            let size = sizes[index]
+            let childRect: CGRect = switch node.axis {
+            case .columns: CGRect(x: cursor, y: rect.minY, width: size, height: rect.height)
+            case .rows: CGRect(x: rect.minX, y: cursor, width: rect.width, height: size)
+            }
+            var childShape = shape
+            if index > 0 { childShape = childShape.clipped(insideOf: afterCuts[index - 1].0, afterCuts[index - 1].1) }
+            if index < count - 1 { childShape = childShape.clipped(insideOf: beforeCuts[index].0, beforeCuts[index].1) }
+            visit(child, rect: childRect, shape: childShape, gutter: gutter, into: &result)
+            cursor += size + gutter
+        }
+    }
+
+    /// The part of segment a → b inside a convex shape.
+    private static func clip(segment: (CGPoint, CGPoint), to shape: PanelShape) -> (CGPoint, CGPoint)? {
+        let (a, b) = segment
+        let d = b - a
+        var t0: CGFloat = 0, t1: CGFloat = 1
+        for (p, q) in shape.edgePairs {
+            let e = q - p
+            // Inside when cross(e, a + t d - p) >= 0: c0 + t c1 >= 0.
+            let c0 = PanelShape.cross(e, a - p), c1 = PanelShape.cross(e, d)
+            if abs(c1) < 1e-9 {
+                if c0 < 0 { return nil }
+            } else if c1 > 0 {
+                t0 = max(t0, -c0 / c1)
+            } else {
+                t1 = min(t1, -c0 / c1)
             }
         }
+        guard t1 > t0 else { return nil }
+        return (CGPoint(x: a.x + t0 * d.x, y: a.y + t0 * d.y), CGPoint(x: a.x + t1 * d.x, y: a.y + t1 * d.y))
+    }
+
+    private static func quarter(_ p: CGPoint) -> CGPoint {
+        CGPoint(x: (p.x * 4).rounded() / 4, y: (p.y * 4).rounded() / 4)
     }
 
     /// New fractions after dragging `divider` by `delta` points from the

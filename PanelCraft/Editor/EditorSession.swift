@@ -249,6 +249,20 @@ final class EditorSession {
         }
     }
 
+    /// Tilts a gutter (see `LayoutNode.slants`), within what the layout allows.
+    func setSlant(of divider: PanelDivider, to value: CGFloat, save: Bool = true) {
+        let clamped = min(max(value, -divider.maxSlant), divider.maxSlant)
+        mutateCurrentPage(save: save) { page in
+            page.layout.modifyNode(withID: divider.nodeID) { node in
+                let count = max(node.children.count - 1, 0)
+                if node.slants.count < count { node.slants += Array(repeating: 0, count: count - node.slants.count) }
+                guard node.slants.indices.contains(divider.index) else { return }
+                // Snap to straight near zero.
+                node.slants[divider.index] = abs(clamped) < 2 ? 0 : Double(clamped)
+            }
+        }
+    }
+
     // MARK: Border lines
 
     func isBorderHidden(_ edge: PanelEdge, panelID: UUID) -> Bool {
@@ -376,8 +390,9 @@ final class EditorSession {
     /// Fills are solid vector shapes on the panel (see `PanelFill`), drawn
     /// under its drawing layers, and undoable with the tool picker's undo.
     func fill(at point: CGPoint) {
-        guard !isFilling, let panel = activePanel, let frame = currentLayout.panelFrames[panel.id],
-              frame.contains(point) else { return }
+        let layout = currentLayout
+        guard !isFilling, let panel = activePanel, let frame = layout.panelFrames[panel.id],
+              let shape = layout.shape(of: panel.id), shape.contains(point) else { return }
         let pageID = selectedPageID
         let color = RGBAColor(fillColor)
 
@@ -387,7 +402,7 @@ final class EditorSession {
                 removeFill(fill.id, panelID: panel.id, pageID: pageID)
             }
         case .wholePanel:
-            insertFill(PanelFill(color: color, rings: FillOutline.rectangle(frame)),
+            insertFill(PanelFill(color: color, rings: [shape.points]),
                        panelID: panel.id, pageID: pageID, at: nil)
         case .smart:
             // Rasterise the boundary lines at roughly screen resolution, so tiny
@@ -406,7 +421,10 @@ final class EditorSession {
             let panelID = panel.id
             isFilling = true
             Task.detached(priority: .userInitiated) {
-                let rings = SmartFill.region(lines: lines, seedX: seedX, seedY: seedY, gapRadius: gapRadius)
+                // Outside a tilted panel's outline counts as a wall too.
+                var walls = lines
+                SmartFill.addWalls(outside: shape, to: &walls, origin: origin, scale: scale)
+                let rings = SmartFill.region(lines: walls, seedX: seedX, seedY: seedY, gapRadius: gapRadius)
                     .map { FillOutline.rings(of: $0, origin: origin, scale: scale) } ?? []
                 await MainActor.run {
                     self.isFilling = false

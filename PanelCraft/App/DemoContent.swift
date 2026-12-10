@@ -42,6 +42,11 @@ enum DemoContent {
         project.id = projectID
         project.pages.append(ComicPage(template: .splash))
         project.pages.append(ComicPage(template: .dynamic))
+        // Tilted gutters on page 1, so CI screenshots show non-rectangular panels.
+        project.pages[0].layout.slants = [-24, 18]
+        if !project.pages[0].layout.children.isEmpty {
+            project.pages[0].layout.children[0].slants = [30]
+        }
 
         let store = DrawingStore()
         for page in project.pages {

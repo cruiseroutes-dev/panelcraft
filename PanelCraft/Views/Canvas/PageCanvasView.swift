@@ -35,7 +35,7 @@ struct PageContentView: View {
             PageVectorView(viewport: session.viewport, content: PageVectorContent(
                 part: .fills,
                 page: page,
-                panelFrames: layout.panelFrames,
+                panelShapes: layout.panelShapes,
                 pageSize: project.pageSize,
                 borderWidth: project.borderWidth,
                 highlightedPanelID: nil,
@@ -47,12 +47,13 @@ struct PageContentView: View {
 
             // Drawing canvases, one clipped container per panel.
             ForEach(page.panels) { panel in
-                if let frame = layout.panelFrames[panel.id] {
+                if let frame = layout.panelFrames[panel.id], let shape = layout.shape(of: panel.id) {
                     PanelCanvasView(
                         session: session,
                         pageID: page.id,
                         panel: panel,
                         panelFrame: frame,
+                        panelShape: shape,
                         pageSize: project.pageSize,
                         isActive: panel.id == session.activePanelID,
                         drawingEnabled: mode == .draw,
@@ -68,7 +69,7 @@ struct PageContentView: View {
             // Borders, bubble art and lettering, rendered sharply at any zoom.
             PageVectorView(viewport: session.viewport, content: PageVectorContent(
                 page: page,
-                panelFrames: layout.panelFrames,
+                panelShapes: layout.panelShapes,
                 pageSize: project.pageSize,
                 borderWidth: project.borderWidth,
                 highlightedPanelID: mode == .bubbles ? nil : session.activePanelID,
@@ -79,15 +80,13 @@ struct PageContentView: View {
             .allowsHitTesting(false)
 
             if mode != .bubbles {
-                PanelSelectionLayer(session: session, layout: layout, page: page, mode: mode)
+                PanelSelectionLayer(session: session, layout: layout, page: page, mode: mode,
+                                    pageSize: project.pageSize)
             }
 
             // Fill tool: taps on the active panel fill instead of drawing.
-            if mode == .draw, session.isFillMode, let id = session.activePanelID, let frame = layout.panelFrames[id] {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
+            if mode == .draw, session.isFillMode, let id = session.activePanelID, let shape = layout.shape(of: id) {
+                PanelShapeTarget(shape: shape, pageSize: project.pageSize)
                     .gesture(
                         SpatialTapGesture(coordinateSpace: .named(PageSpace.name))
                             .onEnded { session.fill(at: $0.location) }
@@ -96,9 +95,9 @@ struct PageContentView: View {
             }
 
             if mode == .panels {
-                PanelEditOverlay(session: session, layout: layout)
-                if let id = session.activePanelID, let panel = page.panel(id), let frame = layout.panelFrames[id] {
-                    PanelBorderLineControls(session: session, panel: panel, frame: frame)
+                PanelEditOverlay(session: session, layout: layout, pageSize: project.pageSize)
+                if let id = session.activePanelID, let panel = page.panel(id), let shape = layout.shape(of: id) {
+                    PanelBorderLineControls(session: session, panel: panel, shape: shape)
                 }
             }
 
@@ -121,19 +120,30 @@ struct PanelSelectionLayer: View {
     let layout: PageLayout
     let page: ComicPage
     let mode: EditorMode
+    let pageSize: CGSize
 
     var body: some View {
         ForEach(page.panels) { panel in
-            if let frame = layout.panelFrames[panel.id],
+            if let shape = layout.shape(of: panel.id),
                mode == .panels || panel.id != session.activePanelID {
-                Color.clear
-                    .contentShape(Rectangle())
-                    .frame(width: frame.width, height: frame.height)
-                    .position(x: frame.midX, y: frame.midY)
+                PanelShapeTarget(shape: shape, pageSize: pageSize)
                     .onTapGesture { session.activePanelID = panel.id }
                     .accessibilityLabel("Panel")
                     .accessibilityAddTraits(.isButton)
             }
         }
+    }
+}
+
+/// An invisible, page-sized view that only takes touches inside `shape`, so
+/// tilted panels whose bounding boxes overlap don't steal each other's taps.
+struct PanelShapeTarget: View {
+    let shape: PanelShape
+    let pageSize: CGSize
+
+    var body: some View {
+        Color.clear
+            .frame(width: pageSize.width, height: pageSize.height)
+            .contentShape(AbsolutePathShape(cgPath: shape.path))
     }
 }

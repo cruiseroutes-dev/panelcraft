@@ -36,7 +36,7 @@ struct PageVectorContent: Equatable {
 
     var part: Part = .overlay
     var page: ComicPage
-    var panelFrames: [UUID: CGRect]
+    var panelShapes: [UUID: PanelShape]
     var pageSize: CGSize
     var borderWidth: CGFloat
     var highlightedPanelID: UUID?
@@ -123,12 +123,12 @@ final class PageVectorRenderView: UIView {
         // This view's coordinates are page coordinates scaled by the zoom.
         ctx.scaleBy(x: region.zoom, y: region.zoom)
         ctx.translateBy(x: -region.rect.minX, y: -region.rect.minY)
-        let layout = PageLayout(panelFrames: content.panelFrames)
+        let layout = PageLayout(panelShapes: content.panelShapes)
 
         if content.part == .fills {
             for panel in content.page.panels {
-                guard let frame = content.panelFrames[panel.id] else { continue }
-                PanelFillRenderer.draw(panel, frame: frame, in: ctx)
+                guard let shape = content.panelShapes[panel.id] else { continue }
+                PanelFillRenderer.draw(panel, shape: shape, in: ctx)
             }
             return
         }
@@ -142,9 +142,9 @@ final class PageVectorRenderView: UIView {
             ctx.setLineWidth(width)
             ctx.setLineDash(phase: 0, lengths: [width * 3, width * 2.5])
             for panel in content.page.panels {
-                guard let frame = content.panelFrames[panel.id] else { continue }
-                for edge in PanelEdge.allCases where panel.hiddenBorders.contains(edge) {
-                    let (a, b) = PanelBorderGeometry.centerLine(edge, of: frame, width: content.borderWidth)
+                guard let shape = content.panelShapes[panel.id] else { continue }
+                for (a, b) in PanelBorderGeometry.removedLines(of: shape, width: content.borderWidth,
+                                                              hidden: panel.hiddenBorders) {
                     ctx.move(to: a)
                     ctx.addLine(to: b)
                 }
@@ -153,12 +153,13 @@ final class PageVectorRenderView: UIView {
             ctx.restoreGState()
         }
 
-        if let id = content.highlightedPanelID, let frame = content.panelFrames[id] {
+        if let id = content.highlightedPanelID, let shape = content.panelShapes[id] {
             ctx.saveGState()
             ctx.setStrokeColor(tintColor.cgColor)
             ctx.setLineWidth(2)
             if content.dashedHighlight { ctx.setLineDash(phase: 0, lengths: [6, 4]) }
-            ctx.stroke(frame.insetBy(dx: -3, dy: -3))
+            ctx.addPath(shape.inset { _ in -3 }.path)
+            ctx.strokePath()
             ctx.restoreGState()
         }
 

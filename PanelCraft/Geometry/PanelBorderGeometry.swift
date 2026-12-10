@@ -1,46 +1,45 @@
 import CoreGraphics
 
-/// Panel borders as one filled strip per edge, lying just inside the panel
-/// rectangle. Filling the four strips looks exactly like stroking the inset
-/// rectangle with mitred corners, but any single edge can be left out.
-/// The editor and every exporter share this geometry.
+/// Panel borders lie just inside each panel's outline. The border of a panel
+/// is its shape minus the shape moved in by the border width along every
+/// visible edge, so corners are mitred exactly, any single side can be left
+/// out, and tilted gutters work like straight ones. The editor and every
+/// exporter share this geometry.
 enum PanelBorderGeometry {
-    static func strip(_ edge: PanelEdge, of frame: CGRect, width: CGFloat) -> CGRect {
-        let w = min(width, frame.width / 2, frame.height / 2)
-        return switch edge {
-        case .top: CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: w)
-        case .bottom: CGRect(x: frame.minX, y: frame.maxY - w, width: frame.width, height: w)
-        case .left: CGRect(x: frame.minX, y: frame.minY, width: w, height: frame.height)
-        case .right: CGRect(x: frame.maxX - w, y: frame.minY, width: w, height: frame.height)
-        }
-    }
-
-    /// The visible border strips of a panel.
-    static func strips(of frame: CGRect, width: CGFloat, hidden: Set<PanelEdge>) -> [CGRect] {
-        guard width > 0, frame.width > 0, frame.height > 0 else { return [] }
-        return PanelEdge.allCases.filter { !hidden.contains($0) }.map { strip($0, of: frame, width: width) }
-    }
-
-    /// Centre line of an edge's strip, for editor previews of removed lines.
-    static func centerLine(_ edge: PanelEdge, of frame: CGRect, width: CGFloat) -> (CGPoint, CGPoint) {
-        let r = strip(edge, of: frame, width: max(width, 0))
-        return switch edge {
-        case .top, .bottom: (CGPoint(x: r.minX, y: r.midY), CGPoint(x: r.maxX, y: r.midY))
-        case .left, .right: (CGPoint(x: r.midX, y: r.minY), CGPoint(x: r.midX, y: r.maxY))
-        }
+    /// The filled border region of one panel (fill with the even-odd rule).
+    static func borderPath(of shape: PanelShape, width: CGFloat, hidden: Set<PanelEdge>) -> CGPath? {
+        guard width > 0, !shape.isEmpty else { return nil }
+        let edges = shape.edges
+        guard edges.contains(where: { !hidden.contains($0.side) }) else { return nil }
+        let bounds = shape.bounds
+        let w = min(width, bounds.width / 2, bounds.height / 2)
+        let inner = shape.inset { hidden.contains($0.side) ? 0 : w }
+        let path = CGMutablePath()
+        path.addPath(shape.path)
+        path.addPath(inner.path)
+        return path
     }
 
     /// Draws the page's panel borders (black, vector).
     static func drawBorders(page: ComicPage, layout: PageLayout, width: CGFloat, in ctx: CGContext) {
         guard width > 0 else { return }
-        let rects = page.panels.flatMap { panel -> [CGRect] in
-            guard let frame = layout.panelFrames[panel.id] else { return [] }
-            return strips(of: frame, width: width, hidden: panel.hiddenBorders)
-        }
-        guard !rects.isEmpty else { return }
         ctx.saveGState()
         ctx.setFillColor(CGColor(gray: 0, alpha: 1))
-        ctx.fill(rects)
+        for panel in page.panels {
+            guard let shape = layout.shape(of: panel.id),
+                  let path = borderPath(of: shape, width: width, hidden: panel.hiddenBorders) else { continue }
+            ctx.addPath(path)
+            ctx.fillPath(using: .evenOdd)
+        }
         ctx.restoreGState()
+    }
+
+    /// Centre lines of a panel's removed border lines, for editor guides.
+    static func removedLines(of shape: PanelShape, width: CGFloat, hidden: Set<PanelEdge>) -> [(CGPoint, CGPoint)] {
+        shape.edges.filter { hidden.contains($0.side) }.map { edge in
+            let n = edge.inward, t = width / 2
+            return (CGPoint(x: edge.start.x + n.x * t, y: edge.start.y + n.y * t),
+                    CGPoint(x: edge.end.x + n.x * t, y: edge.end.y + n.y * t))
+        }
     }
 }

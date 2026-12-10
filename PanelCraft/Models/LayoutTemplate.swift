@@ -12,6 +12,7 @@ enum LayoutTemplate: String, CaseIterable, Identifiable, Sendable {
     case splash
     case widescreen
     case dynamic
+    case action
 
     var id: String { rawValue }
 
@@ -26,6 +27,7 @@ enum LayoutTemplate: String, CaseIterable, Identifiable, Sendable {
         case .splash: "Splash + Strip"
         case .widescreen: "Widescreen (4 Tiers)"
         case .dynamic: "Dynamic Tiers"
+        case .action: "Action (Slanted)"
         }
     }
 
@@ -40,6 +42,7 @@ enum LayoutTemplate: String, CaseIterable, Identifiable, Sendable {
         case .splash: "rectangle.tophalf.inset.filled"
         case .widescreen: "line.3.horizontal"
         case .dynamic: "rectangle.3.group"
+        case .action: "bolt"
         }
     }
 
@@ -50,7 +53,9 @@ enum LayoutTemplate: String, CaseIterable, Identifiable, Sendable {
 
     private func build() -> LayoutNode {
         func leaf() -> LayoutNode { .leaf(UUID()) }
-        func row(_ n: Int, _ f: [Double]? = nil) -> LayoutNode { .split(.columns, (0..<n).map { _ in leaf() }, fractions: f) }
+        func row(_ n: Int, _ f: [Double]? = nil, slants: [Double] = []) -> LayoutNode {
+            .split(.columns, (0..<n).map { _ in leaf() }, fractions: f, slants: slants)
+        }
 
         switch self {
         case .blank:
@@ -71,6 +76,10 @@ enum LayoutTemplate: String, CaseIterable, Identifiable, Sendable {
             return .split(.rows, [leaf(), leaf(), leaf(), leaf()])
         case .dynamic:
             return .split(.rows, [row(2, [0.62, 0.38]), leaf(), row(3, [0.3, 0.3, 0.4])], fractions: [0.36, 0.28, 0.36])
+        case .action:
+            // Angled gutters for a fast, dynamic page; all of them stay adjustable.
+            return .split(.rows, [row(2, [0.55, 0.45], slants: [40]), leaf(), row(3, slants: [-30, 30])],
+                          fractions: [0.36, 0.28, 0.36], slants: [-36, 28])
         }
     }
 }
